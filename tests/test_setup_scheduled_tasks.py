@@ -40,3 +40,27 @@ def test_write_host_strings_stay_ascii():
     for line in _src().splitlines():
         if "Write-Host" in line or "Write-Error" in line:
             assert line.isascii(), line
+
+
+def _task_block(name: str) -> str:
+    s = _src()
+    i = s.index(f'Name        = "{name}"')
+    return s[i:s.index("\n    }", i)]
+
+
+def test_fundamentals_catchup_task_runs_sunday_via_run_py():
+    """01/12: lượt T7 chỉ phủ tới nửa đêm (nguồn ngừng ~00:00) ⇒ task CN chạy bù."""
+    s = _src()
+    assert re.search(r'\[string\]\$CatchupTime\s*=\s*"\d\d:\d\d"', s)
+    b = _task_block("VnStock Fundamentals Catchup")
+    assert "fundamentals-catchup" in b and "$RunPy" in b
+    assert "-DaysOfWeek Sunday" in b and "-At $CatchupTime" in b
+    assert re.search(r"MaxMinutes\s*=\s*240", b)
+
+
+def test_only_news_alert_does_not_register_the_catchup_task():
+    """Laptop (`-OnlyNewsAlert`) không được chạy ghi kho cơ bản — chỉ giữ task tin."""
+    s = _src()
+    block = s[s.index("if ($OnlyNewsAlert) {"):s.index("# -NoNewsAlert:")]
+    assert 'Where-Object { $_.Name -eq "VnStock News Alert" }' in block
+    assert "VnStock Fundamentals Catchup" in s

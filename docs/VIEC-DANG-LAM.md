@@ -13,7 +13,7 @@
 |---|---|
 | ○ **MỘT LẦN** | Đụng `data_warehouse`. Dropbox lo máy kia — **đừng làm hai lần**. |
 | ⇄ **CẢ HAI** | KHÔNG nằm trong kho: `git merge`, pip, venv, task lịch, biến môi trường, `run_daily.log`. |
-| 🖥️ **DESKTOP** | Máy chạy pipeline (`PICHU`, 3 task lịch): log phát đêm, `Get-ScheduledTaskInfo`, brief tự động. |
+| 🖥️ **DESKTOP** | Máy chạy pipeline (`PICHU`, 3 task lịch từ 01/12: Daily · Weekend · Fundamentals Catchup): log phát đêm, `Get-ScheduledTaskInfo`, brief tự động. |
 | 💻 **LAPTOP** | Thử nghiệm rủi ro (`CFA-BINHLD-LT`, không task) — hỏng cũng không mất brief đêm. |
 
 **Máy đang ngồi là TRẠNG THÁI DÍNH** (chốt 20/08): user báo đổi máy thì mới
@@ -25,6 +25,23 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 ---
 
 # 🔴 CÒN PHẢI LÀM
+
+## 🗓️ Task chạy bù cơ bản sáng CN (01/12, PR riêng) — phải ĐĂNG KÝ LẠI task ở desktop
+
+**Vì sao:** lượt T7 28/11 bắt đầu 21:31, nguồn ngừng lúc 00:03 (`SourceError/VNSTOCK_SOURCE_UNAVAILABLE` ×170) ⇒ 704 mã
+có số rồi tự dừng (`fundamentals exit 3`); 21/11 cũng câm từ ~nửa đêm; ban ngày 14/11 không sao ⇒ nghi nguồn ngừng quanh
+00:00. Máy tắt lúc 09:00 T7 nên lượt T7 hay chạy bù buổi tối. Task mới chạy bù sáng CN, ban ngày. `vnstock status`
+01/12: tài khoản còn hạn tới 12/04/2027, không báo hết hạn mức (có bản 6.0.2 / oapi 0.1.3 — chưa nâng, xem ghi chú dưới).
+
+| # | Việc | Máy | Khi nào | Lệnh |
+|---|---|---|---|---|
+| C1 | Merge PR + test đầy đủ | 🖥️ DESKTOP | ngoài giờ pipeline | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` |
+| C2 | Đăng ký lại task (thêm task thứ 4) | 🖥️ DESKTOP | sau C1, PowerShell **Run as Administrator** | `cd C:\vnstock` → `.\scripts\setup_scheduled_tasks.ps1 -PythonExe "C:\Users\admin\.venv_6x\Scripts\python.exe" -NoNewsAlert` — THIẾU `-NoNewsAlert` là đăng ký lại tin mỗi giờ ở desktop (gửi trùng với laptop) |
+| C3 | Kiểm đăng ký | 🖥️ DESKTOP | sau C2 | `Get-ScheduledTask -TaskName 'VnStock *' \| ForEach-Object { $_.TaskName; $_.Actions.Execute }` ⇒ đúng 3 task (Daily, Weekend, Fundamentals Catchup), đều `.venv_6x` |
+| C4 | Soi lượt CN đầu tiên | 🖥️ DESKTOP | sau 13:00 CN 06/12 | `Get-ScheduledTaskInfo -TaskName 'VnStock Fundamentals Catchup' \| Select-Object LastRunTime, LastTaskResult` (0 = xong · 3 = nguồn câm · 267014 = trần 240′, tuần sau tự đi tiếp) |
+
+Ghi chú: vnstock 6.0.2 / vnstock-oapi 0.1.3 có thể sửa lỗi "nguồn không khả dụng" nhưng chưa đọc được ghi chú phát hành;
+`requirements.txt` ghim 6.0.0 / 0.1.1. Nâng = việc riêng: đọc ghi chú → thử 🖥️ → `scripts/probe_price_basis.py` đối chiếu giá.
 
 ## 🚨 Lượt T7 21/11: nguồn câm từ nửa đêm + sổ ngày-kiểm ghi sai (sửa 25/11, PR riêng)
 

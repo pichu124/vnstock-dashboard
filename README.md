@@ -42,8 +42,9 @@ Danh sách lệnh con: `python run.py --help`.
 powershell -ExecutionPolicy Bypass -File scripts\setup_scheduled_tasks.ps1
 ```
 
-Ba task, đăng ký theo máy: **Daily** 18:00 ngày làm việc (`run.py all`), **Weekend**
-(`run.py weekend`), **News Alert** mỗi giờ (`run.py news-alert`).
+Bốn task, đăng ký theo máy: **Daily** 18:00 ngày làm việc (`run.py all`), **Weekend** thứ Bảy
+(`run.py weekend`), **Fundamentals Catchup** sáng Chủ nhật (`run.py fundamentals-catchup`),
+**News Alert** mỗi giờ (`run.py news-alert`).
 
 ## Cấu trúc
 

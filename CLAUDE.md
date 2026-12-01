@@ -48,17 +48,17 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   hàng loạt: đối chiếu TRƯỚC bằng `scripts/probe_price_basis.py`.
 - Orchestrator: `python run.py <sub>` — scan / doctor / sync / validate / audit / test /
   dashboard / all. Exit code: 0 ok, 1 cảnh báo, 2 fail cứng. Dashboard: `python run.py dashboard`.
-- Lịch tự động: `scripts/setup_scheduled_tasks.ps1` — 3 task: Daily 18:00 ngày làm việc (trần
-  240′), Weekend, News Alert mỗi giờ 24/7. Đăng ký THEO MÁY, Run as Administrator **trong shell
+- Lịch tự động: `scripts/setup_scheduled_tasks.ps1` — 4 task: Daily 18:00 ngày làm việc (trần
+  240′), Weekend T7, Fundamentals Catchup CN 09:00 (chạy bù cơ bản, từ 01/12), News Alert mỗi giờ 24/7. Đăng ký THEO MÁY, Run as Administrator **trong shell
   ĐÃ kích hoạt venv** (script từ chối Python hệ thống). ⚠️ **CỜ KHÁC NHAU THEO MÁY — không bao
-  giờ giao "⇄ chạy lại script" trần** (không cờ = đăng ký đủ 3 task): 🖥️ desktop `-NoNewsAlert`
-  (Daily + Weekend) · 💻 laptop `-OnlyNewsAlert`. Laptop có task Daily ⇒ hai máy cùng ghi
+  giờ giao "⇄ chạy lại script" trần** (không cờ = đăng ký đủ 4 task): 🖥️ desktop `-NoNewsAlert`
+  (Daily + Weekend + Catchup) · 💻 laptop `-OnlyNewsAlert`. Laptop có task Daily ⇒ hai máy cùng ghi
   `prices/`; desktop có News Alert ⇒ tin gửi trùng. Task Weekend bị cắt ở bước `fundamentals`
   (`LastTaskResult 267014`) là BÌNH THƯỜNG từ thế hệ 6: đủ kho ≈ 5 giờ > trần 180′, updater xoay
   vòng "mã lâu chưa kiểm trước" (`docs/KIEN-TRUC.md`) — đừng chạy lại cả task (gửi trùng `rates-weekly`).
   `fundamentals exit 3` trong log = updater tự DỪNG vì nguồn câm (exit 1 = traceback): soi
   `_meta/fundamentals_run.json` + `--diag VCB` trước khi đổi gì.
-- ⚠️ HAI MÁY: desktop `PICHU` (Daily + Weekend, sinh brief; task News Alert ĐÃ TẮT 11/11) ·
+- ⚠️ HAI MÁY: desktop `PICHU` (Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) ·
   laptop `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11; KHÔNG bật VPN công ty — Anthropic chặn 403). **KHÔNG nhận dạng bằng đường dẫn
   hay tên venv**; chỉ tin `$env:COMPUTERNAME` + `Get-ScheduledTask -TaskName 'VnStock *'`
   (≥2 task = desktop).

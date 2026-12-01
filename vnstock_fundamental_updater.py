@@ -33,6 +33,9 @@ Schedule: Chạy 1 lần/tuần (Task Scheduler hoặc cron); mùa BCTC (giữa 
 """
 
 import argparse
+import json
+import os
+import socket
 import threading
 import time
 import warnings
@@ -685,6 +688,30 @@ CANARY_FAILS_TO_ABORT = 2    # một lần VCB tạm rỗng không được làm
 EXIT_SOURCE_SILENT = 3       # mã thoát khi DỪNG vì nguồn câm (1 = traceback chưa bắt, phải khác)
 RUN_STATUS_NAME = "fundamentals_run.json"
 LAST_RUN: dict = {}          # kết quả lượt gần nhất trong tiến trình này (CLI đọc để ra mã thoát)
+# Chạy chồng (01/12): máy tắt cả cuối tuần ⇒ lúc bật máy task T7 + task chạy bù CN cùng khởi
+# động. Hai tiến trình cùng ghi `fundamentals.parquet` + sổ ⇒ lần ghi sau ĐÈ MẤT kết quả lần
+# trước. Lượt đến sau thấy trạng thái `running` của tiến trình KHÁC, mới cập nhật trong
+# CONCURRENT_STALE_MIN phút ⇒ bỏ qua. Trạng thái được ghi mỗi lô (~9′ ở 5,8 mã/phút); lượt bị
+# trần task giết để lại `running: true` cũ ⇒ quá ngưỡng là coi như đã chết.
+CONCURRENT_STALE_MIN = 45
+
+
+def _other_run_active() -> "dict | None":
+    """Trạng thái của một lượt KHÁC đang chạy (tiến trình khác, cập nhật < 45′), hoặc None."""
+    try:
+        st = json.loads((Path(FUND_PATH).parent / RUN_STATUS_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(st, dict) or not st.get("running"):
+        return None
+    if st.get("pid") == os.getpid() and st.get("machine") == socket.gethostname():
+        return None
+    try:
+        age = (datetime.now() - datetime.fromisoformat(
+            str(st.get("updated_at") or st.get("started_at")))).total_seconds() / 60
+    except ValueError:
+        return None
+    return st if 0 <= age < CONCURRENT_STALE_MIN else None
 
 
 def _source_alive(last_ok: "str | None") -> bool:
@@ -760,10 +787,18 @@ def update(
         write_status: ghi `fundamentals_run.json`? Mặc định CHỈ lượt toàn kho (không
                     `tickers`) — lượt tay một nhóm mã không được xoá cờ DỪNG của lượt T7.
     """
+    LAST_RUN.clear()
+    # Chốt chạy chồng ĐẦU TIÊN — trước cả khi đọc kho (lượt kia đang ghi nó).
+    other = _other_run_active()
+    if other:
+        msg = (f"lượt khác đang chạy (máy {other.get('machine', '?')}, pid {other.get('pid', '?')}, "
+               f"cập nhật {other.get('updated_at', '?')}) — bỏ qua để không ghi chồng")
+        console.print(f"[yellow]⏭ {msg}[/yellow]")
+        LAST_RUN["skipped"] = msg
+        return None
     all_tickers = tickers or _get_stock_tickers()
     existing    = _load_existing()
     _reset_source_errors()
-    LAST_RUN.clear()
     started_at = datetime.now().isoformat(timespec="seconds")
     if write_status is None:
         write_status = tickers is None
@@ -805,6 +840,7 @@ def update(
     if not to_fetch:
         # Vẫn ghi trạng thái: lượt này kết thúc bình thường ⇒ xoá cờ `aborted` của lượt trước.
         _ws({"date": datetime.now().strftime("%Y-%m-%d"), "started_at": started_at,
+                           "pid": os.getpid(), "machine": socket.gethostname(),
                            "running": False, "total": 0, "asked": 0, "ok": 0, "kept": 0,
                            "errors": 0, "src_err_tickers": 0, "aborted": None,
                            "unstamped": 0, "source_errors": {}})
@@ -831,6 +867,7 @@ def update(
     def _status(running: bool, asked: int, aborted_msg, unstamped_n: int) -> dict:
         return {"date": datetime.now().strftime("%Y-%m-%d"), "started_at": started_at,
                 "updated_at": datetime.now().isoformat(timespec="seconds"),
+                "pid": os.getpid(), "machine": socket.gethostname(),
                 "running": running, "total": len(to_fetch), "asked": asked, "ok": ok_cnt,
                 "kept": kept, "errors": errors, "src_err_tickers": src_err_tickers,
                 "aborted": aborted_msg, "unstamped": unstamped_n,

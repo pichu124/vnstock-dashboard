@@ -66,8 +66,9 @@
 - Orchestrator: `python run.py <sub>` — scan / doctor / sync / validate /
   audit / test / dashboard / all. Exit code: 0 ok, 1 cảnh báo, 2 fail cứng.
 - Dashboard: `python run.py dashboard` (Streamlit, localhost:8501).
-- Lịch chạy tự động: `scripts/setup_scheduled_tasks.ps1` (3 task: Daily
-  18:00 ngày làm việc + Weekend — gộp từ 29/07 + News Alert mỗi giờ
+- Lịch chạy tự động: `scripts/setup_scheduled_tasks.ps1` (4 task: Daily
+  18:00 ngày làm việc + Weekend — gộp từ 29/07 + Fundamentals Catchup CN 09:00 — chạy bù
+  cơ bản, từ 01/12 + News Alert mỗi giờ
   24/7 kể cả CN (02/10, #31; 24/7 từ 04/10); đăng ký THEO MÁY — máy mới
   phải chạy lại script này, Run as Administrator **trong shell ĐÃ kích hoạt
   venv hoặc kèm `-PythonExe <venv>\Scripts\python.exe`** — 30/09 cửa sổ Admin
@@ -87,7 +88,7 @@
   trong `VNSTOCK_SOURCE` (`.env`), thư viện tự thử theo thứ tự. Dấu hiệu lỗi: `❌ N lỗi`
   trong log. Marker `pipeline_status` updater chỉ ghi khi lỗi = 0 — đừng đọc thành
   "updater không chạy".
-- ⚠️ HAI MÁY: desktop `PICHU` (task Daily + Weekend, sinh brief; task News Alert ĐÃ TẮT 11/11) · laptop
+- ⚠️ HAI MÁY: desktop `PICHU` (task Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) · laptop
   `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11 — `-OnlyNewsAlert`; Claude CLI qua
   `CLAUDE_CODE_OAUTH_TOKEN` trong `.env`; KHÔNG được bật VPN công ty — Anthropic chặn 403). **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
   — cả hai đều `C:\vnstock`, và venv đổi theo TÀI KHOẢN đăng nhập chứ không

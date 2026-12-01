@@ -526,3 +526,51 @@ def test_a_subset_run_does_not_clear_the_store_wide_abort(fu, monkeypatch, tmp_p
     monkeypatch.setattr(fu, "_fetch_ratios", lambda t: {"pe": 1.0})
     real_mod.update.func(tickers=["VCB"], force=True, delay=0.0, workers=1)   # mặc định: không ghi
     assert _status(fu)["aborted"], "lượt --tickers một nhóm mã không được xoá cờ DỪNG của lượt T7"
+
+
+# ── Chạy chồng: task T7 + task CN cùng bật lúc mở máy (máy tắt cả cuối tuần) ──────
+
+def _other_run(fu, minutes_ago: int, *, pid=None, machine=None):
+    import os
+    import socket
+    from datetime import datetime, timedelta
+    st = {"running": True, "pid": pid if pid is not None else os.getpid() + 1,
+          "machine": machine or socket.gethostname(),
+          "updated_at": (datetime.now() - timedelta(minutes=minutes_ago)).isoformat(timespec="seconds")}
+    (fu.FUND_PATH.parent / fu.RUN_STATUS_NAME).write_text(json.dumps(st), encoding="utf-8")
+
+
+def test_a_second_run_skips_while_another_process_is_running(fu):
+    """Hai tiến trình cùng ghi `fundamentals.parquet` + sổ ⇒ lần ghi sau đè mất kết quả
+    lần trước. Lượt đến sau thấy lượt kia đang chạy (trạng thái mới trong 45′) thì BỎ QUA."""
+    _other_run(fu, minutes_ago=5)
+    assert fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1) is None
+    assert fu.seen == []
+    assert fu.LAST_RUN["skipped"]
+    assert _status(fu)["running"] is True                  # không đè trạng thái của lượt kia
+
+
+def test_a_stale_running_status_does_not_block(fu):
+    """Lượt bị trần 180′ giết để lại `running: true` — quá 45′ không cập nhật là đã chết."""
+    _other_run(fu, minutes_ago=fu.CONCURRENT_STALE_MIN + 5)
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"] and not fu.LAST_RUN.get("skipped")
+
+
+def test_a_running_status_from_this_very_process_does_not_block(fu):
+    import os
+    _other_run(fu, minutes_ago=1, pid=os.getpid())
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"]
+
+
+def test_status_records_who_is_running(fu):
+    import os
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    st = _status(fu)
+    assert st["pid"] == os.getpid() and st["machine"]
+
+
+def test_cli_exits_0_when_skipped_for_a_concurrent_run(fu):
+    _other_run(fu, minutes_ago=2)
+    assert fu.main(["--force", "--delay", "0", "--min-age-days", "7"]) == 0
