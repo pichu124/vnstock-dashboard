@@ -1477,6 +1477,38 @@ def cmd_weekend(args) -> int:
     return worst
 
 
+def _catchup_cmd(args) -> list:
+    """Lệnh chạy bù cơ bản: đúng lệnh bước `fundamentals` của T7 + `--min-age-days 7` ⇒ chỉ
+    hỏi mã chưa được kiểm trong tuần (mã T7 vừa kiểm thì bỏ qua). Lấy từ `_weekend_steps`
+    để hai nơi luôn cùng nhịp `--workers` / `--delay`."""
+    return list(dict(_weekend_steps(args))["fundamentals"]) + ["--min-age-days", "7"]
+
+
+def cmd_fundamentals_catchup(args) -> int:
+    """Chạy bù cơ bản — task 'VnStock Fundamentals Catchup' sáng CN (01/12).
+
+    Vì sao: lượt T7 hay khởi động muộn (máy tắt lúc 09:00 ⇒ chạy bù buổi tối) mà nguồn ngừng
+    trả số quanh nửa đêm (21/11 + 28/11: `SourceError/VNSTOCK_SOURCE_UNAVAILABLE` từ ~00:00,
+    updater tự dừng lượt — exit 3) ⇒ mỗi tuần chỉ phủ ~700/1.754 mã. Sáng CN làm tiếp phần còn
+    lại, ban ngày. T7 đã phủ đủ thì lượt này gần như không có gì để hỏi. Hai lượt bật cùng
+    lúc (máy tắt cả cuối tuần) ⇒ updater tự bỏ qua lượt đến sau (`_other_run_active`).
+    Mã thoát = mã của updater (0 ok · 3 dừng vì nguồn câm)."""
+    print("\n=== run.py fundamentals-catchup ===")
+    if _weekday() < 5:
+        # CN tắt máy, thứ Hai bật ⇒ StartWhenAvailable chạy bù task CN đè lên Daily 18:00 và
+        # tranh hạn mức nguồn với bước `sync` (review 01/12). Ngày thường: bỏ qua.
+        print("[fundamentals-catchup] hôm nay không phải T7/CN — bỏ qua (tránh tranh hạn mức "
+              "với pipeline tối). Chạy tay: python vnstock_fundamental_updater.py --force "
+              "--workers 4 --delay 1 --min-age-days 7")
+        return 0
+    return _run(_catchup_cmd(args))
+
+
+def _weekday() -> int:
+    """0 = thứ Hai … 6 = CN (giờ máy). Tách ra để test giả được ngày."""
+    return _datetime.now().weekday()
+
+
 def _brief_push_marker(args) -> Path:
     """File đánh dấu đã đẩy brief chiều cho phiên nào — chống gửi trùng khi
     pipeline chạy lại trong ngày (run_daily.bat tay + task 18:00)."""
@@ -2260,6 +2292,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("weekend",
                    help="Gộp 3 việc cuối tuần: rates-weekly → vietstock corp "
                         "actions → fundamentals --force (task 09:00 T7)")
+    sub.add_parser("fundamentals-catchup",
+                   help="Chạy bù cơ bản (task sáng CN): mã chưa được kiểm trong 7 ngày — "
+                        "phần lượt T7 bỏ dở vì trần 180′ hoặc nguồn ngừng quanh nửa đêm")
     tsp = sub.add_parser("ta-score",
                          help="Thước đo nhận định kỹ thuật (P0 PTKT): chấm lịch sử brief + "
                               "kho giá ⇒ _meta/ta_score.json (--show / --backfill)")
@@ -2405,6 +2440,7 @@ def build_parser() -> argparse.ArgumentParser:
 _DISPATCH = {
     "brief": cmd_brief,
     "weekend": cmd_weekend,
+    "fundamentals-catchup": cmd_fundamentals_catchup,
     "models": cmd_models,
     "scan": cmd_scan,
     "doctor": cmd_doctor,
@@ -2450,7 +2486,7 @@ _PIPELINE_MARKED = ("all", "sync")
 # Lệnh chạy LÂU ⇒ giữ máy thức tới khi xong. 05/11: desktop ngủ 18:19→20:58 GIỮA task Daily
 # (Windows không coi tiến trình python là "đang bận"), đông cứng 2,5 giờ rồi bị trần 240′ tính
 # theo giờ thực giết lúc 22:00 — mất brief tối, phải bấm chạy bù 23:17. Màn hình vẫn được tắt.
-_KEEP_AWAKE = ("all", "sync", "weekend")
+_KEEP_AWAKE = ("all", "sync", "weekend", "fundamentals-catchup")
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
 

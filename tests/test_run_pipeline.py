@@ -170,6 +170,47 @@ def test_parser_accepts_weekend_subcommand():
     assert runpy._DISPATCH["weekend"] is runpy.cmd_weekend
 
 
+# ─── run.py fundamentals-catchup: chạy bù cơ bản sáng CN (01/12) ──────────────────
+# Lượt T7 hay chạy muộn (máy tắt 09:00 ⇒ chạy bù buổi tối) và nguồn ngừng quanh nửa
+# đêm (21/11 + 28/11: `VNSTOCK_SOURCE_UNAVAILABLE` từ ~00:00) ⇒ mỗi tuần chỉ phủ ~700 mã.
+
+def test_catchup_command_asks_only_tickers_not_checked_for_a_week():
+    cmd = runpy._catchup_cmd(SimpleNamespace(warehouse="data_warehouse"))
+    assert cmd[1].endswith("vnstock_fundamental_updater.py")
+    assert "--force" in cmd                                # không có = no-op (bug 10/07)
+    assert cmd[cmd.index("--min-age-days") + 1] == "7"     # bỏ mã T7 vừa kiểm
+    weekend = dict(runpy._weekend_steps(SimpleNamespace(warehouse="data_warehouse")))["fundamentals"]
+    for flag in ("--workers", "--delay"):                  # cùng nhịp với bước T7
+        assert cmd[cmd.index(flag) + 1] == weekend[weekend.index(flag) + 1]
+
+
+def test_cmd_catchup_passes_the_updater_exit_code_through(monkeypatch):
+    seen = []
+    monkeypatch.setattr(runpy, "_weekday", lambda: 6)
+    monkeypatch.setattr(runpy, "_run", lambda cmd: (seen.append(cmd), 3)[1])
+    assert runpy.cmd_fundamentals_catchup(SimpleNamespace(warehouse="data_warehouse")) == 3
+    assert len(seen) == 1
+
+
+def test_catchup_skips_on_weekdays(monkeypatch, capsys):
+    """CN tắt máy, thứ Hai bật ⇒ task CN chạy bù đè lên Daily 18:00 và tranh hạn mức nguồn
+    với bước `sync` (review 01/12). Ngày thường thì bỏ qua — chạy tay thì gọi thẳng updater."""
+    seen = []
+    monkeypatch.setattr(runpy, "_run", lambda cmd: (seen.append(cmd), 0)[1])
+    for wd, should_run in ((0, False), (4, False), (5, True), (6, True)):
+        seen.clear()
+        monkeypatch.setattr(runpy, "_weekday", lambda wd=wd: wd)
+        assert runpy.cmd_fundamentals_catchup(SimpleNamespace(warehouse="data_warehouse")) == 0
+        assert bool(seen) is should_run, wd
+    assert "vnstock_fundamental_updater.py" in capsys.readouterr().out   # lời nhắn chỉ cách chạy tay
+
+
+def test_parser_accepts_fundamentals_catchup_and_keeps_the_machine_awake():
+    assert runpy.build_parser().parse_args(["fundamentals-catchup"]).subcommand == "fundamentals-catchup"
+    assert runpy._DISPATCH["fundamentals-catchup"] is runpy.cmd_fundamentals_catchup
+    assert "fundamentals-catchup" in runpy._KEEP_AWAKE     # ~2,5 giờ — máy ngủ là đông cứng
+
+
 def test_parser_accepts_models_subcommand():
     args = runpy.build_parser().parse_args(["models", "--eval"])
     assert args.subcommand == "models" and args.eval is True

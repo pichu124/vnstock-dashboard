@@ -427,7 +427,12 @@ def test_status_is_written_as_the_run_goes_so_a_killed_run_clears_an_old_abort(f
         fu.update(tickers=[f"U{i:03d}" for i in range(60)], force=True, delay=0.0,
                   workers=1, batch_save=5)
     st = _status(fu)
-    assert st["running"] is True and not st["aborted"] and st["asked"] == 10
+    # Lượt hỏng giữa chừng (Ctrl+C / traceback) ghi `running: false` trước khi thoát — không thì
+    # lượt chạy lại ngay sau báo nhầm "lượt khác đang chạy" suốt 45′. (Task bị Windows giết
+    # bằng TerminateProcess thì không kịp ghi — chỉ còn ngưỡng 45′.)
+    assert st["running"] is False and not st["aborted"]
+    assert st["asked"] == 12                               # số mã đã xong lúc hỏng, không phải lô 10
+    assert st["crashed"] == "_KilledLater"
 
 
 def test_a_run_with_nothing_left_to_ask_clears_an_old_abort(fu, monkeypatch):
@@ -526,3 +531,81 @@ def test_a_subset_run_does_not_clear_the_store_wide_abort(fu, monkeypatch, tmp_p
     monkeypatch.setattr(fu, "_fetch_ratios", lambda t: {"pe": 1.0})
     real_mod.update.func(tickers=["VCB"], force=True, delay=0.0, workers=1)   # mặc định: không ghi
     assert _status(fu)["aborted"], "lượt --tickers một nhóm mã không được xoá cờ DỪNG của lượt T7"
+
+
+# ── Chạy chồng: task T7 + task CN cùng bật lúc mở máy (máy tắt cả cuối tuần) ──────
+
+def _other_run(fu, minutes_ago: int, *, pid=None, machine=None):
+    import os
+    import socket
+    from datetime import datetime, timedelta
+    st = {"running": True, "pid": pid if pid is not None else os.getpid() + 1,
+          "machine": machine or socket.gethostname(),
+          "updated_at": (datetime.now() - timedelta(minutes=minutes_ago)).isoformat(timespec="seconds")}
+    (fu.FUND_PATH.parent / fu.RUN_STATUS_NAME).write_text(json.dumps(st), encoding="utf-8")
+
+
+def test_a_second_run_skips_while_another_process_is_running(fu):
+    """Hai tiến trình cùng ghi `fundamentals.parquet` + sổ ⇒ lần ghi sau đè mất kết quả
+    lần trước. Lượt đến sau thấy lượt kia đang chạy (trạng thái mới trong 45′) thì BỎ QUA."""
+    _other_run(fu, minutes_ago=5)
+    assert fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1) is None
+    assert fu.seen == []
+    assert fu.LAST_RUN["skipped"]
+    assert _status(fu)["running"] is True                  # không đè trạng thái của lượt kia
+
+
+def test_a_stale_running_status_does_not_block(fu):
+    """Lượt bị trần 180′ giết để lại `running: true` — quá 45′ không cập nhật là đã chết."""
+    _other_run(fu, minutes_ago=fu.CONCURRENT_STALE_MIN + 5)
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"] and not fu.LAST_RUN.get("skipped")
+
+
+def test_a_running_status_from_this_very_process_does_not_block(fu):
+    import os
+    _other_run(fu, minutes_ago=1, pid=os.getpid())
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"]
+
+
+def test_status_records_who_is_running(fu):
+    import os
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    st = _status(fu)
+    assert st["pid"] == os.getpid() and st["machine"]
+
+
+def test_cli_exits_0_when_skipped_for_a_concurrent_run(fu):
+    _other_run(fu, minutes_ago=2)
+    assert fu.main(["--force", "--delay", "0", "--min-age-days", "7"]) == 0
+
+
+
+def test_a_running_status_from_the_future_still_blocks_within_the_window(fu):
+    """Đồng hồ máy ghi chạy nhanh hơn máy đọc vài phút ⇒ `updated_at` nằm ở 'tương lai'."""
+    _other_run(fu, minutes_ago=-10)
+    assert fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1) is None
+    _other_run(fu, minutes_ago=-(fu.CONCURRENT_STALE_MIN + 60))   # lệch cả giờ ⇒ không tin
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"]
+
+
+def test_status_heartbeat_keeps_a_slow_run_visible_between_batches(fu, monkeypatch):
+    """Nguồn bắt chờ hạn mức ⇒ một lô 50 mã có thể > 45′ ⇒ lượt sống bị coi là chết. Luồng nền
+    làm mới `updated_at` mỗi HEARTBEAT_S giây, không đợi hết lô."""
+    import time as _time
+    writes = []
+    real = fu._write_run_status
+    monkeypatch.setattr(fu, "_write_run_status", lambda st: (writes.append(dict(st)), real(st)))
+    monkeypatch.setattr(fu, "HEARTBEAT_S", 0.05)
+
+    def _slow(t):
+        fu.seen.append(t)
+        _time.sleep(0.3)
+        return {"pe": 1.0}
+    monkeypatch.setattr(fu, "_fetch_ratios", _slow)
+    fu.update(tickers=["AAA", "BBB"], force=True, delay=0.0, workers=1, batch_save=100)
+    running = [w for w in writes if w.get("running")]
+    assert len(running) >= 3, f"chỉ {len(running)} lần ghi trong lúc chạy — không có nhịp tim"
+    assert writes[-1]["running"] is False

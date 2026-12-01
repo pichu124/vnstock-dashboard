@@ -1,7 +1,7 @@
 # ============================================================================
 # setup_scheduled_tasks.ps1
 # ============================================================================
-# Create 3 Windows Scheduled Tasks for vnstock_dashboard pipeline:
+# Create 4 Windows Scheduled Tasks for vnstock_dashboard pipeline:
 #
 #   1. VnStock Daily Pipeline     — 18:00 Mon-Fri
 #      sync → validate → screener → news → ... → audit → train → doctor
@@ -25,6 +25,15 @@
 #      may cu `Disable-ScheduledTask -TaskName 'VnStock News Alert'`, may moi
 #      `-OnlyNewsAlert`. Tat: VNSTOCK_NEWS_ALERT=0 trong .env.
 #
+#   4. VnStock Fundamentals Catchup — 09:00 Sunday (them 2026-12-01)
+#      Chay bu co ban: ma chua duoc kiem trong 7 ngay (phan luot T7 bo do).
+#      Command: python run.py --warehouse data_warehouse fundamentals-catchup
+#      Vi sao: may tat luc 09:00 T7 => luot T7 chay bu buoi toi, ma nguon ngung tra so
+#      quanh nua dem (21/11 + 28/11: VNSTOCK_SOURCE_UNAVAILABLE tu ~00:00) => moi tuan
+#      chi phu ~700/1.754 ma. T7 da phu du => luot CN gan nhu khong co gi de hoi.
+#      Dang ky CUNG may voi Daily/Weekend (desktop); -OnlyNewsAlert KHONG dang ky.
+#      Hai luot bat cung luc (may tat ca cuoi tuan) => updater tu bo qua luot den sau.
+#
 # Note: News sentiment (run.py news) is now a built-in step of the daily
 # pipeline — no separate task needed. Skip with --no-news if desired.
 #
@@ -41,6 +50,7 @@
 #   -PythonExe "C:\path\to\python.exe"  # override auto-detected Python
 #   -DailyTime "18:00"                  # daily pipeline time (default 18:00)
 #   -WeekendTime "09:00"                # weekend pipeline time Sat (default 09:00)
+#   -CatchupTime "09:00"                # fundamentals catch-up time Sun (default 09:00)
 #   -NewsAlertStart "00:00" -NewsAlertEnd "23:00"   # khung gio news-alert (moi gio)
 #   -NewsAlertDays Monday,Tuesday,...                # ngay chay (mac dinh ca 7 ngay)
 #   -NoNewsAlert                        # khong dang ky task 3 (go neu da co)
@@ -56,6 +66,7 @@ param(
     [string]$PythonExe        = "",
     [string]$DailyTime   = "18:00",
     [string]$WeekendTime = "09:00",
+    [string]$CatchupTime = "09:00",
     [string]$NewsAlertStart = "00:00",
     [string]$NewsAlertEnd   = "23:00",
     [string[]]$NewsAlertDays = @("Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"),
@@ -174,6 +185,21 @@ $TaskDefinitions = @(
         }
         MaxMinutes  = 180
         Description = "Gop 3 viec cuoi tuan (2026-07-29): rates-weekly Telegram -> vietstock corp actions -> fundamentals --force (~30-40 phut)"
+    },
+    @{
+        Name        = "VnStock Fundamentals Catchup"
+        Execute     = $PythonExe
+        Args        = "`"$RunPy`" --warehouse $WareHouse fundamentals-catchup"
+        TriggerDesc = "Weekly $CatchupTime Sunday  (+run-on-boot if missed)"
+        Trigger     = {
+            New-ScheduledTaskTrigger `
+                -Weekly `
+                -DaysOfWeek Sunday `
+                -At $CatchupTime
+        }
+        # ~1.000 ma con lai x 5,8 ma/phut (do 14/11) ~ 3 gio. Bi cat thi luot T7 sau di tiep.
+        MaxMinutes  = 240
+        Description = "Chay bu co ban (2026-12-01): ma chua kiem trong 7 ngay - phan luot T7 bo do vi tran 180 phut hoac nguon ngung quanh nua dem"
     },
     @{
         Name        = "VnStock News Alert"
@@ -342,6 +368,7 @@ Write-Host "Useful commands:" -ForegroundColor DarkGray
 Write-Host "  List tasks       : Get-ScheduledTask -TaskName 'VnStock *' | Get-ScheduledTaskInfo | Select TaskName,LastRunTime,LastTaskResult,NextRunTime"
 Write-Host "  Run daily        : Start-ScheduledTask -TaskName 'VnStock Daily Pipeline'"
 Write-Host "  Run weekend      : Start-ScheduledTask -TaskName 'VnStock Weekend Pipeline'"
+Write-Host "  Run catchup      : Start-ScheduledTask -TaskName 'VnStock Fundamentals Catchup'"
 Write-Host "  Run news alert   : Start-ScheduledTask -TaskName 'VnStock News Alert'   (thu tay: python run.py news-alert --dry-run)"
 Write-Host "  Remove all       : .\scripts\setup_scheduled_tasks.ps1 -Remove"
 Write-Host "  Update all       : .\scripts\setup_scheduled_tasks.ps1  (re-run same script)"
