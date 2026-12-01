@@ -694,6 +694,9 @@ LAST_RUN: dict = {}          # kết quả lượt gần nhất trong tiến tr�
 # CONCURRENT_STALE_MIN phút ⇒ bỏ qua. Trạng thái được ghi mỗi lô (~9′ ở 5,8 mã/phút); lượt bị
 # trần task giết để lại `running: true` cũ ⇒ quá ngưỡng là coi như đã chết.
 CONCURRENT_STALE_MIN = 45
+# Nhịp tim: luồng nền làm mới `updated_at` mỗi HEARTBEAT_S giây — một lô 50 mã có thể > 45′
+# khi nguồn bắt chờ hạn mức (mỗi lượt gọi chờ tới 3 × 300 s), lượt sống không được bị coi là chết.
+HEARTBEAT_S = 300
 
 
 def _other_run_active() -> "dict | None":
@@ -711,7 +714,8 @@ def _other_run_active() -> "dict | None":
             str(st.get("updated_at") or st.get("started_at")))).total_seconds() / 60
     except ValueError:
         return None
-    return st if 0 <= age < CONCURRENT_STALE_MIN else None
+    # Âm = máy ghi có đồng hồ nhanh hơn máy đọc: vẫn tin trong cửa sổ; lệch quá thì bỏ.
+    return st if -CONCURRENT_STALE_MIN < age < CONCURRENT_STALE_MIN else None
 
 
 def _source_alive(last_ok: "str | None") -> bool:
@@ -803,9 +807,24 @@ def update(
     if write_status is None:
         write_status = tickers is None
 
+    status_lock = threading.Lock()
+    latest_status: dict = {}
+
     def _ws(status: dict) -> None:
         if write_status:
-            _write_run_status(status)
+            with status_lock:
+                latest_status.clear()
+                latest_status.update(status)
+                _write_run_status(status)
+
+    stop_beat = threading.Event()
+
+    def _beat() -> None:
+        while not stop_beat.wait(HEARTBEAT_S):
+            with status_lock:
+                if latest_status.get("running"):
+                    latest_status["updated_at"] = datetime.now().isoformat(timespec="seconds")
+                    _write_run_status(dict(latest_status))
 
     # Index các ticker đã có. After a schema upgrade (new debt_to_equity /
     # operating_cf columns) the old rows lack those fields, so refetch once to
@@ -876,171 +895,186 @@ def update(
     # Ghi NGAY đầu lượt: lượt T7 luôn bị trần 180′ cắt trước cuối `update()` — không ghi ở
     # đây thì cờ `aborted` của một lượt cũ đứng im mãi và doctor réo với ngày cũ.
     _ws(_status(True, 0, None, 0))
+    beat = threading.Thread(target=_beat, name="fund-heartbeat", daemon=True)
+    if write_status:
+        beat.start()
+    done = 0
+    try:
 
-    # Tickers that already hold a usable ratio (pe or roe) — used to avoid
-    # overwriting good data with a NaN placeholder when a refetch comes back
-    # empty (e.g. transient API hiccup).
-    have_data = set()
-    if not existing.empty:
-        for _col in ("pe", "roe"):
-            if _col in existing.columns:
-                have_data |= set(existing.loc[existing[_col].notna(), "ticker"])
+        # Tickers that already hold a usable ratio (pe or roe) — used to avoid
+        # overwriting good data with a NaN placeholder when a refetch comes back
+        # empty (e.g. transient API hiccup).
+        have_data = set()
+        if not existing.empty:
+            for _col in ("pe", "roe"):
+                if _col in existing.columns:
+                    have_data |= set(existing.loc[existing[_col].notna(), "ticker"])
 
-    def _results():
-        """Yield (ticker, data, error) — tuần tự hoặc song song theo `workers`.
-        Thứ tự hoàn thành không quan trọng: rows dedup theo ticker khi save."""
-        if workers <= 1:
-            for t in to_fetch:
-                yield _fetch_one(t, delay)
-        else:
-            from concurrent.futures import ThreadPoolExecutor, as_completed
-            pool = ThreadPoolExecutor(max_workers=workers)
-            try:
-                futures = [pool.submit(_fetch_one, t, delay) for t in to_fetch]
-                for fut in as_completed(futures):
-                    yield fut.result()
-            finally:
-                # Dừng sớm (nguồn câm) ⇒ BỎ các mã còn xếp hàng; `with` mặc định chờ chạy hết.
-                pool.shutdown(wait=True, cancel_futures=True)
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(), MofNCompleteColumn(),
-        TaskProgressColumn(), TimeElapsedColumn(),
-        console=console,
-    ) as prog:
-        task = prog.add_task("Fetching...", total=len(to_fetch))
-        pending: list = []        # (mã, rỗng-sạch?) chờ xác nhận "nguồn còn sống"
-        canary_fails = 0
-        last_ok = None
-        aborted = None
-        done = 0
-        results = _results()
-
-        def _confirm_pending() -> None:
-            # Chỉ mã rỗng SẠCH (nguồn trả lời rỗng, không lỗi bị nuốt) mới được đóng dấu.
-            for p, clean in pending:
-                if clean:
-                    checked[p] = today
-            pending.clear()
-
-        for done, (ticker, data, err) in enumerate(results, 1):
-            prog.update(task, description=f"[cyan]{ticker:6s}[/cyan]", advance=1)
-
-            today = datetime.now().strftime("%Y-%m-%d")
-            if err is not None:
-                # KHÔNG đóng dấu ngày kiểm: mã lỗi được thử lại sớm ở lượt sau.
-                errors += 1
-                prog.console.print(f"  [dim red]✗ {ticker}: {err}[/dim red]")
-            elif data is not None:
-                data["ticker"]     = ticker
-                data["updated_at"] = today
-                _carry_forward_pairs(data, old_by_ticker.get(ticker))
-                rows.append(data)
-                ok_cnt += 1
-                checked[ticker] = today
-                last_ok = ticker
-                canary_fails = 0
-                _confirm_pending()            # có số SAU chuỗi rỗng ⇒ nguồn vẫn sống
-            elif ticker in have_data:
-                # Refetch came back empty but we already have good data —
-                # keep the existing row instead of wiping it with NaN. Dòng
-                # parquet không đổi ⇒ chỉ sổ ngày-kiểm biết mã này vừa được hỏi.
-                kept += 1
+        def _results():
+            """Yield (ticker, data, error) — tuần tự hoặc song song theo `workers`.
+            Thứ tự hoàn thành không quan trọng: rows dedup theo ticker khi save."""
+            if workers <= 1:
+                for t in to_fetch:
+                    yield _fetch_one(t, delay)
             else:
-                # Never had data → write NaN placeholder so --check counts it.
-                # KHÔNG mang ngày: `updated_at` là ngày SỐ được cập nhật, còn "đã hỏi
-                # nguồn" chỉ do sổ ngày-kiểm ghi — dòng giữ chỗ lúc nguồn câm mà mang
-                # ngày hôm nay thì lượt sau tưởng mã đã được kiểm (vết 21/11).
-                rows.append({
-                    "ticker":     ticker,
-                    "updated_at": None,
-                })
-            if err is None and data is None:
-                clean = not _had_source_error(ticker)
-                if not clean:
-                    src_err_tickers += 1
-                pending.append((ticker, clean))
+                from concurrent.futures import ThreadPoolExecutor, as_completed
+                pool = ThreadPoolExecutor(max_workers=workers)
+                try:
+                    futures = [pool.submit(_fetch_one, t, delay) for t in to_fetch]
+                    for fut in as_completed(futures):
+                        yield fut.result()
+                finally:
+                    # Dừng sớm (nguồn câm) ⇒ BỎ các mã còn xếp hàng; `with` mặc định chờ chạy hết.
+                    pool.shutdown(wait=True, cancel_futures=True)
 
-            if len(pending) >= OUTAGE_STREAK * (canary_fails + 1):
-                if _source_alive(last_ok):
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            BarColumn(), MofNCompleteColumn(),
+            TaskProgressColumn(), TimeElapsedColumn(),
+            console=console,
+        ) as prog:
+            task = prog.add_task("Fetching...", total=len(to_fetch))
+            pending: list = []        # (mã, rỗng-sạch?) chờ xác nhận "nguồn còn sống"
+            canary_fails = 0
+            last_ok = None
+            aborted = None
+            done = 0
+            results = _results()
+
+            def _confirm_pending() -> None:
+                # Chỉ mã rỗng SẠCH (nguồn trả lời rỗng, không lỗi bị nuốt) mới được đóng dấu.
+                for p, clean in pending:
+                    if clean:
+                        checked[p] = today
+                pending.clear()
+
+            for done, (ticker, data, err) in enumerate(results, 1):
+                prog.update(task, description=f"[cyan]{ticker:6s}[/cyan]", advance=1)
+
+                today = datetime.now().strftime("%Y-%m-%d")
+                if err is not None:
+                    # KHÔNG đóng dấu ngày kiểm: mã lỗi được thử lại sớm ở lượt sau.
+                    errors += 1
+                    prog.console.print(f"  [dim red]✗ {ticker}: {err}[/dim red]")
+                elif data is not None:
+                    data["ticker"]     = ticker
+                    data["updated_at"] = today
+                    _carry_forward_pairs(data, old_by_ticker.get(ticker))
+                    rows.append(data)
+                    ok_cnt += 1
+                    checked[ticker] = today
+                    last_ok = ticker
                     canary_fails = 0
-                    _confirm_pending()
+                    _confirm_pending()            # có số SAU chuỗi rỗng ⇒ nguồn vẫn sống
+                elif ticker in have_data:
+                    # Refetch came back empty but we already have good data —
+                    # keep the existing row instead of wiping it with NaN. Dòng
+                    # parquet không đổi ⇒ chỉ sổ ngày-kiểm biết mã này vừa được hỏi.
+                    kept += 1
                 else:
-                    canary_fails += 1
-                    if canary_fails >= CANARY_FAILS_TO_ABORT:
-                        aborted = (f"{len(pending)} mã liên tiếp rỗng và mã đối chứng (VCB/FPT) "
-                                   f"rỗng {canary_fails} lần liền — nghi nguồn ngừng trả số "
-                                   "(hết hạn mức / bảo trì / mất kết nối)")
+                    # Never had data → write NaN placeholder so --check counts it.
+                    # KHÔNG mang ngày: `updated_at` là ngày SỐ được cập nhật, còn "đã hỏi
+                    # nguồn" chỉ do sổ ngày-kiểm ghi — dòng giữ chỗ lúc nguồn câm mà mang
+                    # ngày hôm nay thì lượt sau tưởng mã đã được kiểm (vết 21/11).
+                    rows.append({
+                        "ticker":     ticker,
+                        "updated_at": None,
+                    })
+                if err is None and data is None:
+                    clean = not _had_source_error(ticker)
+                    if not clean:
+                        src_err_tickers += 1
+                    pending.append((ticker, clean))
 
-            # Batch save (luồng chính — worker không bao giờ đụng file)
-            if done % batch_save == 0:
-                df = pd.DataFrame(rows).drop_duplicates("ticker", keep="last")
-                _save(df)
-                _save_checked(checked)
-                # Sổ kỳ BCTC gấp ở MỖI lô, không đợi lần lưu cuối: lượt T7 bị trần
-                # 180′ cắt mỗi tuần nên lần lưu cuối không bao giờ tới (`fold` cùng
-                # kỳ cùng số là no-op ⇒ gấp lặp vô hại).
-                _record_periods(df)
-                _ws(_status(True, done, None, 0))
-                prog.console.print(
-                    f"  [dim]💾 Saved batch {done}/{len(to_fetch)} "
-                    f"({ok_cnt} OK, {errors} errors)[/dim]"
-                )
-            if aborted:
-                break
-        results.close()               # dừng sớm ⇒ huỷ hàng đợi luồng ngay, không đợi GC
+                if len(pending) >= OUTAGE_STREAK * (canary_fails + 1):
+                    if _source_alive(last_ok):
+                        canary_fails = 0
+                        _confirm_pending()
+                    else:
+                        canary_fails += 1
+                        if canary_fails >= CANARY_FAILS_TO_ABORT:
+                            aborted = (f"{len(pending)} mã liên tiếp rỗng và mã đối chứng (VCB/FPT) "
+                                       f"rỗng {canary_fails} lần liền — nghi nguồn ngừng trả số "
+                                       "(hết hạn mức / bảo trì / mất kết nối)")
 
-    # Đuôi rỗng chưa được xác nhận: một lượt hỏi đối chứng quyết định đóng dấu hay không.
-    if pending and not aborted:
-        if _source_alive(last_ok):
-            for p, clean in pending:
-                if clean:
-                    checked[p] = today
+                # Batch save (luồng chính — worker không bao giờ đụng file)
+                if done % batch_save == 0:
+                    df = pd.DataFrame(rows).drop_duplicates("ticker", keep="last")
+                    _save(df)
+                    _save_checked(checked)
+                    # Sổ kỳ BCTC gấp ở MỖI lô, không đợi lần lưu cuối: lượt T7 bị trần
+                    # 180′ cắt mỗi tuần nên lần lưu cuối không bao giờ tới (`fold` cùng
+                    # kỳ cùng số là no-op ⇒ gấp lặp vô hại).
+                    _record_periods(df)
+                    _ws(_status(True, done, None, 0))
+                    prog.console.print(
+                        f"  [dim]💾 Saved batch {done}/{len(to_fetch)} "
+                        f"({ok_cnt} OK, {errors} errors)[/dim]"
+                    )
+                if aborted:
+                    break
+            results.close()               # dừng sớm ⇒ huỷ hàng đợi luồng ngay, không đợi GC
+
+        # Đuôi rỗng chưa được xác nhận: một lượt hỏi đối chứng quyết định đóng dấu hay không.
+        if pending and not aborted:
+            if _source_alive(last_ok):
+                for p, clean in pending:
+                    if clean:
+                        checked[p] = today
+            else:
+                aborted = (f"{len(pending)} mã cuối rỗng và mã đối chứng (VCB/FPT) cũng rỗng — "
+                           "nghi nguồn ngừng trả số")
+
+        # Final save
+        df = pd.DataFrame(rows).drop_duplicates("ticker", keep="last")
+        _save(df)
+        _save_checked(checked)
+        _record_periods(df)
+
+        src_err = _source_error_summary()
+        unstamped = len(pending) if aborted else 0
+        if src_err_tickers:
+            console.print(f"  [yellow]{src_err_tickers:,} mã rỗng vì lỗi nguồn — KHÔNG đánh dấu "
+                          f"đã kiểm, lượt sau hỏi lại.[/yellow]")
+        if aborted:
+            console.print(f"\n[red]⛔ DỪNG SỚM sau {done:,}/{len(to_fetch):,} mã: {aborted}.[/red]")
+            console.print(f"  [red]{unstamped:,} mã của chuỗi rỗng + {len(to_fetch) - done:,} mã chưa "
+                          f"hỏi KHÔNG được đánh dấu đã kiểm ⇒ lượt sau hỏi lại từ đó. "
+                          f"Kiểm nguồn: python vnstock_fundamental_updater.py --diag VCB[/red]")
         else:
-            aborted = (f"{len(pending)} mã cuối rỗng và mã đối chứng (VCB/FPT) cũng rỗng — "
-                       "nghi nguồn ngừng trả số")
-
-    # Final save
-    df = pd.DataFrame(rows).drop_duplicates("ticker", keep="last")
-    _save(df)
-    _save_checked(checked)
-    _record_periods(df)
-
-    src_err = _source_error_summary()
-    unstamped = len(pending) if aborted else 0
-    if src_err_tickers:
-        console.print(f"  [yellow]{src_err_tickers:,} mã rỗng vì lỗi nguồn — KHÔNG đánh dấu "
-                      f"đã kiểm, lượt sau hỏi lại.[/yellow]")
-    if aborted:
-        console.print(f"\n[red]⛔ DỪNG SỚM sau {done:,}/{len(to_fetch):,} mã: {aborted}.[/red]")
-        console.print(f"  [red]{unstamped:,} mã của chuỗi rỗng + {len(to_fetch) - done:,} mã chưa "
-                      f"hỏi KHÔNG được đánh dấu đã kiểm ⇒ lượt sau hỏi lại từ đó. "
-                      f"Kiểm nguồn: python vnstock_fundamental_updater.py --diag VCB[/red]")
-    else:
-        console.print(f"\n[green]✅ Done![/green]")
-    console.print(
-        f"  OK: [green]{ok_cnt}[/green]  |  Errors: [red]{errors}[/red]"
-        f"  |  Giữ data cũ: [yellow]{kept}[/yellow]"
-    )
-    if src_err:
-        console.print("  Nguồn báo lỗi (tính là rỗng): " + " · ".join(
-            f"{k} ×{v['count']}" for k, v in src_err.items()))
-        first = next(iter(src_err.values()))
-        console.print(f"  [dim]  vd: {first['sample']}[/dim]")
-    status = _status(False, done, aborted, unstamped)
-    LAST_RUN.update(status)
-    _ws(status)
-    if ok_cnt == 0 and errors == 0:
+            console.print(f"\n[green]✅ Done![/green]")
         console.print(
-            "[yellow]⚠ Không lấy được ratio nào (statement rỗng). "
-            "Chạy thử: [bold]python vnstock_fundamental_updater.py --diag VCB[/bold] "
-            "để xem API trả gì.[/yellow]"
+            f"  OK: [green]{ok_cnt}[/green]  |  Errors: [red]{errors}[/red]"
+            f"  |  Giữ data cũ: [yellow]{kept}[/yellow]"
         )
-    console.print(f"  Saved → [cyan]{FUND_PATH}[/cyan]")
+        if src_err:
+            console.print("  Nguồn báo lỗi (tính là rỗng): " + " · ".join(
+                f"{k} ×{v['count']}" for k, v in src_err.items()))
+            first = next(iter(src_err.values()))
+            console.print(f"  [dim]  vd: {first['sample']}[/dim]")
+        status = _status(False, done, aborted, unstamped)
+        LAST_RUN.update(status)
+        _ws(status)
+        if ok_cnt == 0 and errors == 0:
+            console.print(
+                "[yellow]⚠ Không lấy được ratio nào (statement rỗng). "
+                "Chạy thử: [bold]python vnstock_fundamental_updater.py --diag VCB[/bold] "
+                "để xem API trả gì.[/yellow]"
+            )
+        console.print(f"  Saved → [cyan]{FUND_PATH}[/cyan]")
 
-    return df
+        return df
+    except BaseException as e:
+        # Ctrl+C / traceback: ghi `running: false` rồi ném tiếp — không thì lượt chạy lại ngay
+        # sau báo nhầm "lượt khác đang chạy" suốt 45′. Task bị Windows giết bằng
+        # TerminateProcess thì không tới được đây — chỉ còn ngưỡng 45′.
+        _ws({**_status(False, done, None, 0), "crashed": type(e).__name__})
+        raise
+    finally:
+        stop_beat.set()
+        if beat.is_alive():
+            beat.join(timeout=5)
 
 
 def check():

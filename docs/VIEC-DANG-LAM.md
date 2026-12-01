@@ -38,7 +38,7 @@ có số rồi tự dừng (`fundamentals exit 3`); 21/11 cũng câm từ ~nửa
 | C1 | Merge PR + test đầy đủ | 🖥️ DESKTOP | ngoài giờ pipeline | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` |
 | C2 | Đăng ký lại task (thêm task thứ 4) | 🖥️ DESKTOP | sau C1, PowerShell **Run as Administrator** | `cd C:\vnstock` → `.\scripts\setup_scheduled_tasks.ps1 -PythonExe "C:\Users\admin\.venv_6x\Scripts\python.exe" -NoNewsAlert` — THIẾU `-NoNewsAlert` là đăng ký lại tin mỗi giờ ở desktop (gửi trùng với laptop) |
 | C3 | Kiểm đăng ký | 🖥️ DESKTOP | sau C2 | `Get-ScheduledTask -TaskName 'VnStock *' \| ForEach-Object { $_.TaskName; $_.Actions.Execute }` ⇒ đúng 3 task (Daily, Weekend, Fundamentals Catchup), đều `.venv_6x` |
-| C4 | Soi lượt CN đầu tiên | 🖥️ DESKTOP | sau 13:00 CN 06/12 | `Get-ScheduledTaskInfo -TaskName 'VnStock Fundamentals Catchup' \| Select-Object LastRunTime, LastTaskResult` (0 = xong · 3 = nguồn câm · 267014 = trần 240′, tuần sau tự đi tiếp) |
+| C4 | Soi lượt CN đầu tiên | 🖥️ DESKTOP | sau 13:00 CN 06/12 | `Get-ScheduledTaskInfo -TaskName 'VnStock Fundamentals Catchup' \| Select-Object LastRunTime, LastTaskResult` (0 = xong HOẶC bỏ qua — tìm `⏭ lượt khác đang chạy` / `không phải T7/CN` trong `run_daily.log` · 3 = nguồn câm · 267014 = trần 240′, tuần sau tự đi tiếp) |
 
 Ghi chú: vnstock 6.0.2 / vnstock-oapi 0.1.3 có thể sửa lỗi "nguồn không khả dụng" nhưng chưa đọc được ghi chú phát hành;
 `requirements.txt` ghim 6.0.0 / 0.1.1. Nâng = việc riêng: đọc ghi chú → thử 🖥️ → `scripts/probe_price_basis.py` đối chiếu giá.

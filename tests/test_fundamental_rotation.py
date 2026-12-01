@@ -427,7 +427,12 @@ def test_status_is_written_as_the_run_goes_so_a_killed_run_clears_an_old_abort(f
         fu.update(tickers=[f"U{i:03d}" for i in range(60)], force=True, delay=0.0,
                   workers=1, batch_save=5)
     st = _status(fu)
-    assert st["running"] is True and not st["aborted"] and st["asked"] == 10
+    # Lượt hỏng giữa chừng (Ctrl+C / traceback) ghi `running: false` trước khi thoát — không thì
+    # lượt chạy lại ngay sau báo nhầm "lượt khác đang chạy" suốt 45′. (Task bị Windows giết
+    # bằng TerminateProcess thì không kịp ghi — chỉ còn ngưỡng 45′.)
+    assert st["running"] is False and not st["aborted"]
+    assert st["asked"] == 12                               # số mã đã xong lúc hỏng, không phải lô 10
+    assert st["crashed"] == "_KilledLater"
 
 
 def test_a_run_with_nothing_left_to_ask_clears_an_old_abort(fu, monkeypatch):
@@ -574,3 +579,33 @@ def test_status_records_who_is_running(fu):
 def test_cli_exits_0_when_skipped_for_a_concurrent_run(fu):
     _other_run(fu, minutes_ago=2)
     assert fu.main(["--force", "--delay", "0", "--min-age-days", "7"]) == 0
+
+
+
+def test_a_running_status_from_the_future_still_blocks_within_the_window(fu):
+    """Đồng hồ máy ghi chạy nhanh hơn máy đọc vài phút ⇒ `updated_at` nằm ở 'tương lai'."""
+    _other_run(fu, minutes_ago=-10)
+    assert fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1) is None
+    _other_run(fu, minutes_ago=-(fu.CONCURRENT_STALE_MIN + 60))   # lệch cả giờ ⇒ không tin
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"]
+
+
+def test_status_heartbeat_keeps_a_slow_run_visible_between_batches(fu, monkeypatch):
+    """Nguồn bắt chờ hạn mức ⇒ một lô 50 mã có thể > 45′ ⇒ lượt sống bị coi là chết. Luồng nền
+    làm mới `updated_at` mỗi HEARTBEAT_S giây, không đợi hết lô."""
+    import time as _time
+    writes = []
+    real = fu._write_run_status
+    monkeypatch.setattr(fu, "_write_run_status", lambda st: (writes.append(dict(st)), real(st)))
+    monkeypatch.setattr(fu, "HEARTBEAT_S", 0.05)
+
+    def _slow(t):
+        fu.seen.append(t)
+        _time.sleep(0.3)
+        return {"pe": 1.0}
+    monkeypatch.setattr(fu, "_fetch_ratios", _slow)
+    fu.update(tickers=["AAA", "BBB"], force=True, delay=0.0, workers=1, batch_save=100)
+    running = [w for w in writes if w.get("running")]
+    assert len(running) >= 3, f"chỉ {len(running)} lần ghi trong lúc chạy — không có nhịp tim"
+    assert writes[-1]["running"] is False

@@ -186,9 +186,23 @@ def test_catchup_command_asks_only_tickers_not_checked_for_a_week():
 
 def test_cmd_catchup_passes_the_updater_exit_code_through(monkeypatch):
     seen = []
+    monkeypatch.setattr(runpy, "_weekday", lambda: 6)
     monkeypatch.setattr(runpy, "_run", lambda cmd: (seen.append(cmd), 3)[1])
     assert runpy.cmd_fundamentals_catchup(SimpleNamespace(warehouse="data_warehouse")) == 3
     assert len(seen) == 1
+
+
+def test_catchup_skips_on_weekdays(monkeypatch, capsys):
+    """CN tắt máy, thứ Hai bật ⇒ task CN chạy bù đè lên Daily 18:00 và tranh hạn mức nguồn
+    với bước `sync` (review 01/12). Ngày thường thì bỏ qua — chạy tay thì gọi thẳng updater."""
+    seen = []
+    monkeypatch.setattr(runpy, "_run", lambda cmd: (seen.append(cmd), 0)[1])
+    for wd, should_run in ((0, False), (4, False), (5, True), (6, True)):
+        seen.clear()
+        monkeypatch.setattr(runpy, "_weekday", lambda wd=wd: wd)
+        assert runpy.cmd_fundamentals_catchup(SimpleNamespace(warehouse="data_warehouse")) == 0
+        assert bool(seen) is should_run, wd
+    assert "vnstock_fundamental_updater.py" in capsys.readouterr().out   # lời nhắn chỉ cách chạy tay
 
 
 def test_parser_accepts_fundamentals_catchup_and_keeps_the_machine_awake():

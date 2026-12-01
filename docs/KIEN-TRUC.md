@@ -204,7 +204,10 @@
   đêm; máy tắt 09:00 T7 nên lượt T7 hay chạy bù buổi tối, mỗi tuần chỉ phủ ~700 mã. Task thứ 4 `VnStock Fundamentals
   Catchup` (CN 09:00, trần 240′) chạy `run.py fundamentals-catchup` = lệnh bước T7 + `--min-age-days 7`. Hai lượt
   cùng bật (máy tắt cả cuối tuần) ⇒ `_other_run_active`: trạng thái `running` của tiến trình KHÁC cập nhật
-  < `CONCURRENT_STALE_MIN` (45′) ⇒ lượt đến sau bỏ qua (exit 0); trạng thái nay ghi `pid` + `machine`.
+  < `CONCURRENT_STALE_MIN` (45′; đồng hồ lệch trong ±45′ vẫn tin) ⇒ lượt đến sau bỏ qua (exit 0); trạng thái ghi
+  `pid` + `machine`. Luồng nền làm mới `updated_at` mỗi `HEARTBEAT_S` (300 s) — một lô 50 mã có thể > 45′ khi nguồn
+  bắt chờ hạn mức. Lượt hỏng (Ctrl+C/traceback) ghi `running: false` + `crashed` trước khi thoát. Lượt chạy bù
+  ngày thường tự bỏ qua (CN tắt máy ⇒ StartWhenAvailable chạy thứ Hai, đè Daily + tranh hạn mức với `sync`).
 - `vnstock_sectors.py` — nhóm ngành custom ("Họ VIN", "Họ M") dùng chung
   dashboard + brief; thêm họ mới = thêm 1 dòng registry.
 - `vnstock_vn30.py` — **rổ VN30 hiện hành, một nguồn sự thật duy nhất**. HOSE

@@ -1494,7 +1494,19 @@ def cmd_fundamentals_catchup(args) -> int:
     lúc (máy tắt cả cuối tuần) ⇒ updater tự bỏ qua lượt đến sau (`_other_run_active`).
     Mã thoát = mã của updater (0 ok · 3 dừng vì nguồn câm)."""
     print("\n=== run.py fundamentals-catchup ===")
+    if _weekday() < 5:
+        # CN tắt máy, thứ Hai bật ⇒ StartWhenAvailable chạy bù task CN đè lên Daily 18:00 và
+        # tranh hạn mức nguồn với bước `sync` (review 01/12). Ngày thường: bỏ qua.
+        print("[fundamentals-catchup] hôm nay không phải T7/CN — bỏ qua (tránh tranh hạn mức "
+              "với pipeline tối). Chạy tay: python vnstock_fundamental_updater.py --force "
+              "--workers 4 --delay 1 --min-age-days 7")
+        return 0
     return _run(_catchup_cmd(args))
+
+
+def _weekday() -> int:
+    """0 = thứ Hai … 6 = CN (giờ máy). Tách ra để test giả được ngày."""
+    return _datetime.now().weekday()
 
 
 def _brief_push_marker(args) -> Path:
