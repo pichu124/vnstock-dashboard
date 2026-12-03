@@ -6,7 +6,7 @@ mới và cộng thêm vào `n_trials`.
 
 Nguồn tài liệu: `docs/research/TONG-QUAN-TAI-LIEU-2026-12.md` (§2 năm bài học, §6 cách kiểm).
 
-**Sổ đếm phép thử dùng để quyết định (cộng dồn toàn nhật ký): `n_trials = 2`** (T1-H1, T1-H2).
+**Sổ đếm phép thử dùng để quyết định (cộng dồn toàn nhật ký): `n_trials = 4`** (T1-H1, T1-H2, T2-H1, T2-H2).
 
 ---
 
@@ -164,7 +164,105 @@ Vì vậy bước 0 chạy `scripts/research_wf_inventory.py`. Script chỉ **đ
 khoản, đủ lịch sử ở từng tháng 6, mã ngừng giao dịch, sự kiện quyền, và bảng cân đối năm từ nguồn. Script **không
 tính lợi suất** của bất kỳ quy tắc nào, nên thiết kế chốt sau bước này vẫn là đăng ký trước. `n_trials` không đổi.
 
-### Kết quả bước 0
+### Kết quả bước 0 (🖥️ desktop 03/12/2026, commit `34368ea`)
 
-*(chưa chạy)*
+- **Giá:** 1.555 mã. Mã đạt thanh khoản (GTGD TB20 ≥ 5 tỷ) ở từng tháng 6:
+
+  | Năm | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | Số mã | 84 | 79 | 79 | 123 | 233 | 201 | 225 | 240 | 197 | 167 |
+
+  Phần lớn mã này đủ 24 tháng lịch sử để tính BETA.
+- **Mã ngừng giao dịch:** chỉ có mã có bar cuối từ 2022 trở đi (296 mã, 34 mã từng đạt thanh khoản). Mã huỷ niêm yết
+  trước 2022 **không có trong kho**, nên mẫu trong giai đoạn 2017–2021 (dùng để chọn quy tắc) thiên lệch người sống
+  sót. Giai đoạn ngoài mẫu (7/2022 → nay) giữ được mã ngừng giao dịch.
+- **Số CP hiện tại** (`issue_share`): 1.652 mã.
+- **Sự kiện quyền:** 7.305 dòng loại `bonus` nhưng chỉ 127 dòng cổ tức tiền ⇒ không dựng lại được giá chưa điều
+  chỉnh.
+- **Bảng cân đối năm từ nguồn:** có "Charter capital", "Owners' equity" (VCB chỉ có "Equity"), từ 2004–2009 đến
+  2025.
+
+## T2 — Walk-forward chọn quy tắc: ĐĂNG KÝ (03/12/2026, chưa chạy trên dữ liệu thật)
+
+Script: `scripts/research_walk_forward.py`. Test trên dữ liệu giả: `tests/test_research_walk_forward.py`.
+`n_trials` cộng dồn: 2 (T1) + 2 (T2-H1, T2-H2) = **4**.
+
+### Mốc thời gian
+
+- **Lập danh mục:** phiên cuối tháng 6 mỗi năm t, từ 2017 đến 2026.
+- **Ngoài mẫu:** 7/2022 → tháng trọn cuối cùng có dữ liệu. Gồm 4 năm trọn (lập 6/2022, 6/2023, 6/2024, 6/2025) và
+  phần đã trôi của năm lập 6/2026.
+- **Trong mẫu cho năm ngoài mẫu t:** 5 lần lập t−5 … t−1, tức 60 tháng giữ liền trước 7/t. Không dùng tháng nào từ
+  7/t trở đi.
+
+### Vũ trụ mã ở mỗi lần lập
+
+Mã cổ phiếu 3 chữ trong kho, sàn nào cũng được, phải thoả **đủ** các điều kiện:
+- có bar trong tháng 6/t và GTGD TB 20 phiên tính đến phiên đó ≥ **5 tỷ**;
+- có `issue_share`;
+- vốn chủ sở hữu năm tài chính t−1 > 0;
+- có giá cuối 6/t−1 và cuối 5/t (MOM);
+- có ≥ 24 lợi suất tháng trong 60 tháng tính đến 6/t (BETA).
+
+### Biến (theo bài, có hai xấp xỉ bắt buộc do dữ liệu)
+
+- **SIZE** = giá điều chỉnh cuối 6/t × 1000 × `issue_share` (số CP **hiện tại**).
+  - Đúng với cổ phiếu thưởng/chia tách, là loại sự kiện chiếm đa số ở VN.
+  - Lệch khi có cổ tức tiền (giá điều chỉnh thấp hơn nên vốn hoá bị đánh giá thấp) và khi phát hành thu tiền như
+    quyền mua hay riêng lẻ (bị đánh giá cao).
+  - Có look-ahead nhẹ: dùng số CP của tương lai. Mức lệch lớn nhất ở các lần lập trong mẫu cũ.
+- **BM** = vốn chủ sở hữu năm tài chính t−1 ("Owners' equity", không có thì lấy "Equity") / (giá điều chỉnh cuối
+  12/t−1 × 1000 × `issue_share`). Cùng xấp xỉ mẫu số như SIZE. BCTC năm t−1 dùng vào 6/t, tức trễ 6 tháng như bài.
+- **MOM** = giá cuối 5/t / giá cuối 6/t−1 − 1 (bỏ tháng 6).
+- **BETA** = b₀ + b₁ trong hồi quy lợi suất tháng của mã theo lợi suất VNINDEX cùng tháng và tháng trước (Dimson),
+  trên tối đa 60 tháng, tối thiểu 24 tháng.
+- Mỗi biến chia **tercile** (1 = thấp, 3 = cao) trên vũ trụ của lần lập đó.
+- **66 quy tắc** = 12 quy tắc một chiều (4 biến × 3 tercile) + 54 quy tắc giao hai chiều (6 cặp biến × 9 ô).
+  Quy tắc có < 3 mã ở một lần lập thì coi là rỗng ở lần đó.
+
+### Danh mục
+
+- Mỗi quy tắc: **trọng số bằng nhau lúc mua, giữ nguyên 12 tháng** (tái cân bằng mỗi năm một lần). Giá tháng là
+  đóng cửa phiên cuối tháng.
+- Mã ngừng giao dịch giữa năm: đứng giá bar cuối (lợi suất 0) tới hết năm.
+- **Chọn quy tắc** cho năm ngoài mẫu t: xếp 66 quy tắc theo lợi suất tháng trung bình trong 60 tháng trong mẫu
+  (bỏ quy tắc có < 36 tháng hợp lệ), lấy **top 7**.
+- **Danh mục chiến lược** năm t = trung bình lợi suất tháng của 7 danh mục quy tắc đó (lập ở 6/t), bỏ quy tắc rỗng.
+  Bài không nói rõ là gộp hay hợp mã; tôi chọn trung bình theo kiểu Cooper et al. 2005 và chốt luôn ở đây.
+- **Phí:** 0,4 % trừ vào tháng 7 mỗi năm, coi như thay toàn bộ danh mục (thận trọng). Áp cho cả chiến lược lẫn
+  chuẩn EW.
+
+### Chuẩn so sánh
+
+- **EW:** trọng số bằng nhau toàn vũ trụ của lần lập đó, cùng cách giữ, cùng phí.
+- **VNINDEX:** chỉ số giá (từ nguồn, giữ trong bộ nhớ), không trừ phí.
+
+### Giả thuyết (một phía, trên chuỗi lợi suất tháng ngoài mẫu)
+
+- **H1:** TB(chiến lược − EW) > 0. Câu hỏi: chọn quy tắc có hơn mua đều cả vũ trụ thanh khoản không?
+- **H2:** TB(chiến lược − VNINDEX) > 0. Câu hỏi: có hơn mua chỉ số không?
+
+### Kiểm định và luật quyết định
+
+- Sign-flip 20.000 lần (hạt giống cố định) trên chuỗi chênh lệch tháng.
+- Báo ρ₁. Nếu |ρ₁| > 2/√n thì chạy thêm sign-flip theo khối 3 tháng và lấy p lớn hơn.
+- **ĐẠT** khi cả hai p × 4 < 0,1, tức p < 0,025.
+- KHÔNG ĐẠT thì ghi kết quả và dừng. Không thử biến thể của bài: cửa sổ 3/7/10 năm, top 4/10, xếp theo Sharpe, ngưỡng
+  thanh khoản khác.
+
+### Báo cáo mô tả (không dùng để quyết định)
+
+Báo cáo in thêm các thông tin sau, chỉ để đọc:
+- lợi suất theo từng năm ngoài mẫu;
+- 7 quy tắc được chọn mỗi năm, và bao nhiêu quy tắc chứa SIZE1;
+- số mã trung bình trong danh mục;
+- tỉ lệ trùng của tercile SIZE ở lần lập 6/2026 khi tính theo số CP hiện tại so với vốn góp năm 2025 / 10.000 (kiểm
+  độ xấp xỉ).
+
+### Dữ liệu
+
+- Bảng cân đối năm lấy từ nguồn cho mọi mã từng đạt thanh khoản ở một tháng 6 trong 2017–2026.
+- Kết quả lưu cache ngoài kho (`~/vnstock_research/wf_bs_cache.json`), chạy lại không phải tải lại.
+- VNINDEX lấy từ nguồn, giữ trong bộ nhớ.
+- Không ghi gì vào `data_warehouse`.
 
