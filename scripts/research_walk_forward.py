@@ -46,6 +46,9 @@ ALPHA = 0.1
 BLOCK = 3
 VARS = ("SIZE", "BM", "MOM", "BETA")
 DEFAULT_CACHE = Path.home() / "vnstock_research" / "wf_bs_cache.json"
+MAX_MISSING_BS = 0.05                # thiếu BCTC > 5 % số mã cần ⇒ không ra kết luận
+SILENT_STREAK = 20                   # 20 mã rỗng liền ⇒ hỏi mã đối chứng
+CANARY = "VCB"
 
 
 def _rules() -> list[tuple]:
@@ -77,6 +80,12 @@ def month_grid(start: int, end: int) -> list[int]:
 
 def last_complete_month(today: date) -> int:
     return mk(today.year, today.month) - 1
+
+
+def data_last_month(data_end: date) -> int:
+    """Tháng của phiên cuối trong kho chỉ tính là trọn khi phiên đó từ ngày 25 trở đi."""
+    k = mk(data_end.year, data_end.month)
+    return k if data_end.day >= 25 else k - 1
 
 
 def holding_months(t: int, months: list[int]) -> list[int]:
@@ -114,7 +123,8 @@ def build_panel(daily: dict, months: list[int]) -> Panel:
         for y in FORMATIONS:
             k = bisect.bisect_right(dts, date(y, 6, 30)) - 1
             if k >= 0 and dts[k] >= date(y, 6, 1):
-                gt.setdefault(y, {})[sym] = float(val[max(0, k - LIQ_WIN + 1):k + 1].mean())
+                win = val[max(0, k - LIQ_WIN + 1):k + 1]
+                gt.setdefault(y, {})[sym] = float(np.nanmean(win)) if np.isfinite(win).any() else 0.0
     return Panel(months, pd.DataFrame(px, index=idx), pd.DataFrame(hb, index=idx).fillna(False), gt)
 
 
@@ -141,7 +151,7 @@ def formation_vars(t: int, panel: Panel, mkt: pd.Series, shares: dict, equity: d
     m_lag = mret.shift(1).reindex(win).to_numpy()
     rows = {}
     for sym, g in panel.gtgd.get(t, {}).items():
-        if g < LIQ_MIN_VND or sym not in panel.px.columns or not panel.has_bar.at[jun, sym]:
+        if not (g >= LIQ_MIN_VND) or sym not in panel.px.columns or not panel.has_bar.at[jun, sym]:
             continue
         n = shares.get(sym)
         eq = (equity.get(sym) or {}).get(t - 1)
@@ -151,7 +161,8 @@ def formation_vars(t: int, panel: Panel, mkt: pd.Series, shares: dict, equity: d
         if any(np.isnan(v) or v <= 0 for v in (p_jun, p_may, p_pj, p_dec)):
             continue
         col = panel.px[sym]
-        r = (col / col.shift(1) - 1).where(panel.has_bar[sym]).reindex(win).to_numpy()
+        hb = panel.has_bar[sym]
+        r = (col / col.shift(1) - 1).where(hb & hb.shift(1, fill_value=False)).reindex(win).to_numpy()
         beta = beta_dimson(r, m_now, m_lag)
         if np.isnan(beta):
             continue
@@ -197,6 +208,7 @@ class Result:
     picks: dict          # năm ngoài mẫu → list quy tắc
     n_members: dict      # năm → TB số mã/quy tắc được chọn
     universe: dict       # năm lập → số mã
+    median_bm: dict = field(default_factory=dict)   # năm lập → trung vị BM (soi đơn vị BCTC)
 
 
 def apply_fee(s: pd.Series) -> pd.Series:
@@ -211,11 +223,13 @@ def walk_forward(panel: Panel, mkt: pd.Series, shares: dict, equity: dict,
     rule_ret: dict = {}
     terc_by: dict = {}
     universe: dict = {}
+    median_bm: dict = {}
     for t in formations:
         fv = formation_vars(t, panel, mkt, shares, equity)
         universe[t] = len(fv)
         if fv.empty:
             continue
+        median_bm[t] = float(fv["BM"].median())
         terc = terciles(fv)
         terc_by[t] = terc
         rule_ret[t] = {r: bh_returns(panel, members(terc, r), t) for r in RULES}
@@ -238,12 +252,14 @@ def walk_forward(panel: Panel, mkt: pd.Series, shares: dict, equity: dict,
         hm = holding_months(t, panel.months)
         if not hm:
             continue
-        s = pd.concat(cur, axis=1).mean(axis=1) if cur else pd.Series(0.0, index=hm)
-        strat.append(apply_fee(s.reindex(hm).fillna(0.0)))
+        if cur:
+            strat.append(apply_fee(pd.concat(cur, axis=1).mean(axis=1).reindex(hm).fillna(0.0)))
+        else:                                    # cả 7 quy tắc rỗng ⇒ cầm tiền, không giao dịch
+            strat.append(pd.Series(0.0, index=hm))
         ew.append(apply_fee(bh_returns(panel, list(terc_by[t].index), t).reindex(hm)))
         vni.append(mret.reindex(hm))
     cat = lambda xs: pd.concat(xs) if xs else pd.Series(dtype=float)  # noqa: E731
-    return Result(cat(strat), cat(ew), cat(vni), picks, nmem, universe)
+    return Result(cat(strat), cat(ew), cat(vni), picks, nmem, universe, median_bm)
 
 
 # ── Kiểm định ──────────────────────────────────────────────────────────────────
@@ -323,13 +339,30 @@ def load_bs(syms: list[str], cache_path: Path, fetch=_fetch_bs, allow_fetch: boo
     except (OSError, ValueError):
         cache = {}
     errors = []
-    todo = [s for s in syms if s not in cache]
+    todo = [s for s in syms if not _has_equity(cache.get(s))]
+    streak = 0
     if allow_fetch:
         for k, s in enumerate(todo, 1):
             try:
-                cache[s] = fetch(s)
+                got = fetch(s)
             except Exception as e:           # lỗi không ghi cache ⇒ lượt sau thử lại
                 errors.append(f"{s}: {type(e).__name__}")
+                got = None
+            if got is not None and _has_equity(got):
+                cache[s], streak = got, 0
+            elif got is not None:            # rỗng KHÔNG ghi cache (nguồn câm 21/11 trả rỗng hàng loạt)
+                errors.append(f"{s}: rỗng")
+                streak += 1
+            if streak >= SILENT_STREAK:
+                try:
+                    alive = _has_equity(fetch(CANARY))
+                except Exception:
+                    alive = False
+                if not alive:
+                    errors.append(f"nguồn câm (mã đối chứng {CANARY} rỗng) — dừng tải ở mã {k}/{len(todo)}")
+                    _save_cache(cache, cache_path)
+                    break
+                streak = 0
             if k % 25 == 0 or k == len(todo):
                 _save_cache(cache, cache_path)
                 log(f"[T2] BCTC {k}/{len(todo)} (lỗi {len(errors)})")
@@ -337,7 +370,12 @@ def load_bs(syms: list[str], cache_path: Path, fetch=_fetch_bs, allow_fetch: boo
               for s in syms}
     charter = {s: {int(y): d["charter"] for y, d in (cache.get(s) or {}).items() if "charter" in d}
                for s in syms}
-    return {"equity": equity, "charter": charter, "missing": [s for s in syms if s not in cache]}, errors
+    return ({"equity": equity, "charter": charter,
+             "missing": [s for s in syms if not _has_equity(cache.get(s))]}, errors)
+
+
+def _has_equity(d) -> bool:
+    return isinstance(d, dict) and any(isinstance(v, dict) and "equity" in v for v in d.values())
 
 
 def _save_cache(cache: dict, path: Path) -> None:
@@ -375,13 +413,15 @@ def _compound(s: pd.Series) -> float:
     return float((1 + s.dropna()).prod() - 1) if len(s.dropna()) else float("nan")
 
 
-def report(res: Result, notes: list[str], n_random: int = N_RANDOM) -> str:
+def report(res: Result, notes: list[str], n_random: int = N_RANDOM, missing_frac: float = 0.0) -> str:
     out = ["# T2 — Walk-forward chọn quy tắc: kết quả", "",
            f"Đăng ký trước: `docs/research/log.md` mục T2. Phí {FEE:.1%}/năm (tháng 7). "
            f"`n_trials` cộng dồn = {N_TRIALS}; quyết khi p × {N_TRIALS} < {ALPHA}.", "", "## Dữ liệu", ""]
     out += [f"- {n}" for n in notes]
     out += ["- Số mã trong vũ trụ mỗi lần lập: "
-            + " · ".join(f"{t}: {n}" for t, n in sorted(res.universe.items()))]
+            + " · ".join(f"{t}: {n}" for t, n in sorted(res.universe.items())),
+            "- Trung vị BM mỗi lần lập (soi đơn vị BCTC; cỡ 0,3–2 là hợp lý): "
+            + " · ".join(f"{t}: {v:.2f}" for t, v in sorted(res.median_bm.items()))]
     out += ["", "## Theo năm ngoài mẫu", "",
             "| Năm lập | 7 quy tắc được chọn | Số mã TB/quy tắc | Chiến lược | EW | VNINDEX |",
             "|---|---|---|---|---|---|"]
@@ -410,7 +450,11 @@ def report(res: Result, notes: list[str], n_random: int = N_RANDOM) -> str:
             out.append(f"| {name} | {t.n} | {_pct(t.mean)} | {_pct(t.sd)} | {t.rho:+.2f} | {_p(t.p)} | "
                        f"{_p(t.p_block)} | {_p(t.p_final)} | {_p(t.p_final * N_TRIALS)} |")
     ok = all(t is not None and t.p_final * N_TRIALS < ALPHA for t in tests.values())
-    if any(t is None for t in tests.values()):
+    if missing_frac > MAX_MISSING_BS:
+        out += ["", f"**H1/H2: KHÔNG ĐỦ DỮ LIỆU** — thiếu BCTC {missing_frac:.0%} số mã cần "
+                    f"(> {MAX_MISSING_BS:.0%}); chạy lại để tải tiếp (cache giữ phần đã có). "
+                    "Bảng trên chỉ để soi lỗi, không phải kết quả."]
+    elif any(t is None for t in tests.values()):
         out += ["", "**H1/H2: KHÔNG ĐỦ DỮ LIỆU** (< 6 tháng ngoài mẫu)."]
     else:
         out += ["", f"**Kết luận T2: {'ĐẠT' if ok else 'KHÔNG ĐẠT'}** (cần cả hai p × {N_TRIALS} < {ALPHA})."]
@@ -474,9 +518,12 @@ def main(argv: "list[str] | None" = None) -> int:
     if not (wh / "prices").exists():
         print(f"[T2] ❌ không thấy {wh / 'prices'}")
         return 2
-    months = month_grid(mk(2010, 1), last_complete_month(today))
     print("[T2] đọc giá + dựng bảng tháng…", file=sys.stderr)
-    panel = build_panel(_read_daily(wh), months)
+    daily = _read_daily(wh)
+    data_end = max((df["time"].iloc[-1] for df in daily.values() if len(df)), default=today)
+    last = min(last_complete_month(today), data_last_month(data_end))
+    months = month_grid(mk(2010, 1), last)
+    panel = build_panel(daily, months)
     shares = _read_shares(wh)
     try:
         mkt, vnote = _vnindex(months, today)
@@ -493,8 +540,9 @@ def main(argv: "list[str] | None" = None) -> int:
     agree = size_agreement(max(FORMATIONS), panel, mkt, shares, bs["equity"], bs["charter"])
     notes.append("Trùng tercile SIZE 6/2026 (số CP hiện tại vs vốn góp 2025/10.000): "
                  + ("—" if agree is None else f"{agree:.0%}"))
+    notes.append(f"Phiên cuối trong kho {data_end} ⇒ tháng trọn cuối cùng {ym(last)[1]:02d}/{ym(last)[0]}")
     res = walk_forward(panel, mkt, shares, bs["equity"])
-    text = report(res, notes)
+    text = report(res, notes, missing_frac=len(bs["missing"]) / len(need) if need else 0.0)
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")

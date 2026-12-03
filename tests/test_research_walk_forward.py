@@ -228,3 +228,72 @@ def test_size_agreement(wf):
     panel, mkt, shares, equity = _world(wf, n=30)
     charter = {s: {2025: v * 10_000} for s, v in shares.items()}       # vốn góp khớp số CP
     assert wf.size_agreement(2026, panel, mkt, shares, equity, charter) == pytest.approx(1.0)
+
+
+def test_empty_balance_sheet_not_cached(wf, tmp_path):
+    """Nguồn trả rỗng (không ném lỗi) ⇒ KHÔNG ghi cache, vào `missing`, lượt sau tải lại."""
+    cache = tmp_path / "c.json"
+    fetch = lambda s: {} if s == "BBB" else {"2021": {"equity": 1.0}}    # noqa: E731
+    bs, err = wf.load_bs(["AAA", "BBB"], cache, fetch=fetch, log=lambda s: None)
+    assert bs["missing"] == ["BBB"] and err == ["BBB: rỗng"]
+    assert "BBB" not in json.loads(cache.read_text(encoding="utf-8"))
+    calls = []
+    wf.load_bs(["AAA", "BBB"], cache, fetch=lambda s: calls.append(s) or {}, log=lambda s: None)
+    assert calls == ["BBB"]
+
+
+def test_silent_source_stops_fetching(wf, tmp_path):
+    calls = []
+
+    def fetch(s):
+        calls.append(s)
+        return {}
+    syms = [f"X{i:02d}" for i in range(50)]
+    bs, err = wf.load_bs(syms, tmp_path / "c.json", fetch=fetch, log=lambda s: None)
+    assert calls == syms[:wf.SILENT_STREAK] + [wf.CANARY]
+    assert any("nguồn câm" in e for e in err) and len(bs["missing"]) == 50
+
+
+def test_missing_bs_blocks_verdict(wf):
+    panel, mkt, shares, equity = _world(wf, alpha=0.03, alpha_group="beta")
+    res = wf.walk_forward(panel, mkt, shares, equity)
+    text = wf.report(res, [], n_random=500, missing_frac=0.2)
+    assert "KHÔNG ĐỦ DỮ LIỆU" in text and "Kết luận T2" not in text
+    assert "Trung vị BM" in text
+
+
+def test_beta_ignores_gap_months(wf):
+    """Tháng có bar ngay sau chuỗi tháng trống không được tính là lợi suất MỘT tháng."""
+    months = wf.month_grid(wf.mk(2020, 1), wf.mk(2020, 6))
+    p = wf.build_panel(_daily({"AAA": [10, None, None, 20, 21, 22]}, start=(2020, 1)), months)
+    col, hb = p.px["AAA"], p.has_bar["AAA"]
+    r = (col / col.shift(1) - 1).where(hb & hb.shift(1, fill_value=False))
+    assert np.isnan(r[wf.mk(2020, 4)]) and r[wf.mk(2020, 5)] == pytest.approx(0.05)
+
+
+def test_gtgd_ignores_nan_volume(wf):
+    months = wf.month_grid(wf.mk(2022, 1), wf.mk(2022, 12))
+    df = pd.DataFrame({"time": [date(2022, 6, d) for d in (1, 2, 3)], "close": [10.0] * 3,
+                       "volume": [1e6, float("nan"), 1e6]})
+    p = wf.build_panel({"AAA": df}, months)
+    assert p.gtgd[2022]["AAA"] == pytest.approx(10.0 * 1000 * 1e6)
+
+
+def test_fee_on_strategy_and_ew_not_vnindex(wf):
+    """Thế giới đứng giá: tháng 7 chiến lược và EW = −0,4 %, VNINDEX = 0."""
+    months = wf.month_grid(wf.mk(2012, 1), wf.mk(2023, 12))
+    syms = ["A" + chr(65 + i // 26) + chr(65 + i % 26) for i in range(12)]
+    daily = _daily({s: [10.0] * len(months) for s in syms}, volume=10_000_000)
+    panel = wf.build_panel(daily, months)
+    mkt = pd.Series(1000.0, index=pd.Index(months))
+    shares = {s: 1e6 * (i + 1) for i, s in enumerate(syms)}
+    equity = {s: {y: 1e9 for y in range(2010, 2024)} for s in syms}
+    res = wf.walk_forward(panel, mkt, shares, equity, formations=range(2017, 2024))
+    jul = wf.mk(2022, 7)
+    assert res.strat[jul] == pytest.approx(-wf.FEE) and res.ew[jul] == pytest.approx(-wf.FEE)
+    assert res.vni[jul] == 0 and res.strat[wf.mk(2022, 8)] == 0
+
+
+def test_data_last_month(wf):
+    assert wf.data_last_month(date(2026, 11, 28)) == wf.mk(2026, 11)
+    assert wf.data_last_month(date(2026, 11, 20)) == wf.mk(2026, 10)

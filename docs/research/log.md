@@ -266,3 +266,15 @@ Báo cáo in thêm các thông tin sau, chỉ để đọc:
 - VNINDEX lấy từ nguồn, giữ trong bộ nhớ.
 - Không ghi gì vào `data_warehouse`.
 
+Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu thật):
+- Nguồn trả bảng cân đối rỗng thì **không** ghi cache, mã tính là thiếu. Gặp 20 mã rỗng liền thì hỏi VCB; VCB cũng
+  rỗng thì dừng tải.
+- **Thiếu BCTC > 5 % số mã cần thì không ra kết luận.** Báo cáo ghi "không đủ dữ liệu", chạy lại để tải tiếp.
+- BETA chỉ dùng tháng có bar ở **cả** tháng đó lẫn tháng trước, để không gộp nhiều tháng thành một.
+- GTGD bỏ qua phiên thiếu khối lượng.
+- Cả 7 quy tắc rỗng thì cầm tiền, không trừ phí.
+- Tháng trọn cuối cùng lấy theo phiên cuối trong kho: phải là ngày 25 trở đi mới tính trọn tháng đó.
+- Báo cáo in trung vị BM mỗi lần lập để soi đơn vị BCTC.
+
+Không đổi quy tắc, vũ trụ, phí, chuẩn hay ngưỡng quyết định.
+
