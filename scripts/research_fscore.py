@@ -122,6 +122,16 @@ def _fetch_statements(sym: str) -> "dict | None":
     return parse_statements(dfs)
 
 
+def _matched(d) -> bool:
+    """BCTC đã tải có khớp ít nhất một dòng cần dùng ở một năm nào đó."""
+    return isinstance(d, dict) and any(isinstance(v, dict) and set(v) & set(LINES) for v in d.values())
+
+
+def unmatched(syms: list[str], stm: dict) -> list[str]:
+    """Mã tải được BCTC (không rỗng) nhưng không khớp dòng nào — vd mẫu biểu ngân hàng."""
+    return [s for s in syms if s in stm and not _matched(stm[s])]
+
+
 def load_statements(syms: list[str], cache_path: Path, fetch=_fetch_statements, allow_fetch: bool = True,
                     log=lambda s: print(s, file=sys.stderr)) -> "tuple[dict, list[str], list[str]]":
     """(BCTC theo mã, mã thiếu, lỗi). Cùng kỷ luật cache với T2: rỗng/lỗi không ghi, nguồn câm thì dừng.
@@ -134,7 +144,7 @@ def load_statements(syms: list[str], cache_path: Path, fetch=_fetch_statements, 
     except (OSError, ValueError):
         cache = {}
     errors: list[str] = []
-    todo = [s for s in syms if not isinstance(cache.get(s), dict)]
+    todo = [s for s in syms if not _matched(cache.get(s))]       # mã không khớp dòng: lượt nào cũng hỏi lại
     streak = 0
     if allow_fetch:
         for k, s in enumerate(todo, 1):
@@ -233,19 +243,27 @@ def formation(y: int, px: pd.DataFrame, gtgd: dict, shares: dict, stm: dict, ind
     """Vũ trụ lần lập y: cột BM, F (NaN nếu không tính được). Chỉ dùng BCTC ≤ năm y−1, giá ≤ 5/y."""
     t = y - 1
     rows = {}
+    no_eq = 0
     for s, g in gtgd.get(y, {}).items():
         if industry.get(s) in FINANCIAL or not (g >= LIQ_MIN_VND) or not shares.get(s, 0) > 0:
             continue
         d = stm.get(s)
-        eq = ((d or {}).get(str(t)) or {}).get("eq")
-        if s not in px.columns or eq is None or eq <= 0:
+        if d is None:                     # thiếu BCTC: đếm ở cửa 5 % (main), không ở đây
+            continue
+        eq = (d.get(str(t)) or {}).get("eq")
+        if eq is None or eq <= 0:         # có BCTC mà thiếu/âm vốn CSH năm y−1 ⇒ loại, có đếm
+            no_eq += 1
+            continue
+        if s not in px.columns:
             continue
         p_dec, p_may = px.at[mk(t, 12), s], px.at[mk(y, FORM_MONTH), s]
         if not (p_dec > 0 and p_may > 0):
             continue
         f = fscore(d, t)
         rows[s] = {"BM": eq / (p_dec * 1000 * shares[s]), "F": np.nan if f is None else f}
-    return pd.DataFrame(rows).T if rows else pd.DataFrame(columns=["BM", "F"])
+    out = pd.DataFrame(rows).T if rows else pd.DataFrame(columns=["BM", "F"])
+    out.attrs["no_eq"] = no_eq
+    return out
 
 
 @dataclass
@@ -282,7 +300,8 @@ def run(px: pd.DataFrame, mkt: pd.Series, gtgd: dict, shares: dict, stm: dict, i
         hi.append(rh)
         va.append(wf.apply_fee(rv))
         lo.append(wf.apply_fee(rl) if len(rl) else pd.Series(np.nan, index=rv.index))
-        stats[y] = {"universe": len(u), "no_f": int(u["F"].isna().sum()), "value": len(val),
+        stats[y] = {"universe": len(u), "no_f": int(u["F"].isna().sum()), "no_eq": u.attrs.get("no_eq", 0),
+                    "value": len(val),
                     "high": len(h), "low": len(low), "median_bm": float(ok["BM"].median()),
                     "mean_f_value": float(val["F"].mean())}
         hm = holding_months(y, list(px.index))
@@ -310,13 +329,13 @@ def report(res: Result, notes: list[str], n_random: int = N_RANDOM, missing_frac
            "## Dữ liệu", ""]
     out += [f"- {n}" for n in notes]
     out += ["", "## Theo năm lập", "",
-            "| Năm lập | Vũ trụ | không tính được F | Giá trị | High-F | Low-F | Trung vị BM | TB F (giá trị) "
+            "| Năm lập | Vũ trụ | không tính được F | thiếu/âm vốn CSH Y−1 (bị loại) | Giá trị | High-F | Low-F | Trung vị BM | TB F (giá trị) "
             "| High-F | Toàn giá trị | Low-F | VNINDEX | Trung vị mã High-F − VNINDEX |",
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for y, st in sorted(res.stats.items()):
         ms = [m for m in res.value.index if _year_of(m) == y]
         tag = " (ngoài mẫu)" if y >= FIRST_OOS else ""
-        out.append(f"| {y}{tag} | {st['universe']} | {st['no_f']} | {st['value']} | {st['high']} | {st['low']} | "
+        out.append(f"| {y}{tag} | {st['universe']} | {st['no_f']} | {st.get('no_eq', 0)} | {st['value']} | {st['high']} | {st['low']} | "
                    f"{st['median_bm']:.2f} | {st['mean_f_value']:.1f} | {pct(comp(res.high.reindex(ms)))} | "
                    f"{pct(comp(res.value.reindex(ms)))} | {pct(comp(res.low.reindex(ms)))} | "
                    f"{pct(comp(res.vni.reindex(ms)))} | {pct(res.med_adj.get(y))} |")
@@ -405,14 +424,19 @@ def main(argv: "list[str] | None" = None) -> int:
     stm, missing, errors = load_statements(need, Path(a.cache), allow_fetch=not a.no_fetch)
     stale, active = wf.split_missing(missing, daily, data_end)
     n_active = sum(1 for s in need if s not in stale)
+    unm = unmatched(need, stm)
+    unm_known, _ = wf.split_missing([s for s in unm if s in industry], daily, data_end)
+    unm_gate = [s for s in unm if s in industry and s not in unm_known]   # phi tài chính đã phân ngành, còn GD
     notes = [vnote, f"Giá: {len(daily)} mã; số CP hiện tại: {len(shares)} mã; phân ngành: {len(industry)} mã",
              f"Phiên cuối trong kho {data_end} ⇒ tháng trọn cuối cùng {ym(last)[1]:02d}/{ym(last)[0]}",
              f"BCTC năm: cần {len(need)} mã, thiếu {len(missing)}"
              + (f" (lỗi nguồn: {', '.join(errors[:15])}{' …' if len(errors) > 15 else ''})" if errors else ""),
              f"Thiếu BCTC — mã đã ngừng giao dịch ({len(stale)}, bị loại): {', '.join(stale) or 'không có'}",
-             f"Thiếu BCTC — mã còn giao dịch ({len(active)}): {', '.join(active) or 'không có'}"]
+             f"Thiếu BCTC — mã còn giao dịch ({len(active)}): {', '.join(active) or 'không có'}",
+             f"BCTC tải được nhưng không khớp dòng nào ({len(unm)}; {len(unm_gate)} mã đã phân ngành phi tài "
+             f"chính còn giao dịch tính vào cửa thiếu): {', '.join(unm) or 'không có'}"]
     res = run(px, mkt, gtgd, shares, stm, industry)
-    text = report(res, notes, missing_frac=len(active) / n_active if n_active else 0.0)
+    text = report(res, notes, missing_frac=(len(active) + len(unm_gate)) / n_active if n_active else 0.0)
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")

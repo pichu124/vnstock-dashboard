@@ -232,3 +232,24 @@ def test_canary_with_bank_template_keeps_fetching(fs, tmp_path):
     assert not any("nguồn câm" in e for e in errors)
     assert set(data) == {"FIN", "OK1"} and len(missing) == 25
     assert fs.fscore(data["FIN"], 2024) is None
+
+
+def test_unmatched_statements_counted_and_refetched(fs, tmp_path):
+    """Mã có BCTC không khớp dòng nào (cache {}) không được lặng lẽ biến mất: đếm ở no_eq, liệt kê
+    bằng unmatched(), và lượt sau tải lại."""
+    px, mkt, gtgd, shares, stm, industry = _world(fs)
+    stm["S29"] = {}
+    u = fs.formation(2022, px, gtgd, shares, stm, industry)
+    assert "S29" not in u.index and u.attrs["no_eq"] == 1
+    assert fs.run(px, mkt, gtgd, shares, stm, industry).stats[2022]["no_eq"] == 1
+    assert fs.unmatched(["S28", "S29", "XXX"], stm) == ["S29"]
+
+    calls = []
+
+    def fetch(s):
+        calls.append(s)
+        return {}
+    cache = tmp_path / "c.json"
+    fs.load_statements(["AAA"], cache, fetch=fetch, log=lambda s: None)
+    data, missing, _ = fs.load_statements(["AAA"], cache, fetch=fetch, log=lambda s: None)
+    assert calls == ["AAA", "AAA"] and data == {"AAA": {}} and missing == []
