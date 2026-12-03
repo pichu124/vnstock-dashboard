@@ -425,8 +425,8 @@ def main(argv: "list[str] | None" = None) -> int:
     stale, active = wf.split_missing(missing, daily, data_end)
     n_active = sum(1 for s in need if s not in stale)
     unm = unmatched(need, stm)
-    unm_known, _ = wf.split_missing([s for s in unm if s in industry], daily, data_end)
-    unm_gate = [s for s in unm if s in industry and s not in unm_known]   # phi tài chính đã phân ngành, còn GD
+    unm_stale, _ = wf.split_missing([s for s in unm if s in industry], daily, data_end)
+    unm_gate = [s for s in unm if s in industry and s not in unm_stale]   # phi tài chính đã phân ngành, còn GD
     notes = [vnote, f"Giá: {len(daily)} mã; số CP hiện tại: {len(shares)} mã; phân ngành: {len(industry)} mã",
              f"Phiên cuối trong kho {data_end} ⇒ tháng trọn cuối cùng {ym(last)[1]:02d}/{ym(last)[0]}",
              f"BCTC năm: cần {len(need)} mã, thiếu {len(missing)}"
