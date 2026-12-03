@@ -758,6 +758,7 @@ def cmd_test(args) -> int:
             "tests/test_research_wf_inventory.py",  # T2 bước 0: kiểm kê dữ liệu walk-forward
             "tests/test_research_walk_forward.py",  # T2 walk-forward chọn quy tắc (docs/research/log.md)
             "tests/test_research_fscore_inventory.py",  # T3 bước 0: kiểm kê dữ liệu F-score
+            "tests/test_research_fscore.py",  # T3 F-score trong nhóm giá trị (docs/research/log.md)
             "tests/test_reports.py",
             "tests/test_report_vision.py",    # Claude Code đọc ảnh báo cáo không có lớp text
             "tests/test_report_digest.py",

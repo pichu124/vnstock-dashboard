@@ -6,7 +6,8 @@ mới và cộng thêm vào `n_trials`.
 
 Nguồn tài liệu: `docs/research/TONG-QUAN-TAI-LIEU-2026-12.md` (§2 năm bài học, §6 cách kiểm).
 
-**Sổ đếm phép thử dùng để quyết định (cộng dồn toàn nhật ký): `n_trials = 4`** (T1-H1, T1-H2, T2-H1, T2-H2).
+**Sổ đếm phép thử dùng để quyết định (cộng dồn toàn nhật ký): `n_trials = 6`** (T1-H1, T1-H2, T2-H1, T2-H2,
+T3-H1, T3-H2).
 
 ---
 
@@ -349,3 +350,123 @@ suất nào. `n_trials` không đổi.
 Biết trước khi đăng ký, phải ghi lại: kết quả T2 cho thấy giai đoạn 2022–2026 VNINDEX vượt EW của vũ trụ thanh khoản
 45 điểm %. Chuẩn VNINDEX của T3 sẽ lấy theo bài (lợi suất điều chỉnh theo VN-Index), **không** chọn lại chuẩn dựa trên
 điều đã thấy ở T2.
+
+### Kết quả bước 0 (🖥️ desktop 03/12/2026, commit `8e64b9a`)
+
+- **Giá:** 1.555 mã, trong đó 91 mã tài chính (ngân hàng, bảo hiểm, chứng khoán). Mã chưa phân ngành: 4–35 mỗi năm.
+- **Mã phi tài chính có bar ở cuối tháng 5, theo ngưỡng GTGD TB20:**
+
+  | Năm | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | ≥ 0,5 tỷ | 226 | 177 | 201 | 230 | 365 | 388 | 337 | 380 | 353 | 317 |
+  | ≥ 1 tỷ | 174 | 135 | 151 | 183 | 296 | 317 | 280 | 305 | 283 | 233 |
+  | ≥ 5 tỷ | 76 | 63 | 58 | 93 | 163 | 174 | 162 | 176 | 167 | 133 |
+
+  Cuối tháng 4 cho số tương tự.
+- **BCTC năm từ nguồn:** FPT, HPG, NLG, PVS dùng **cùng một mẫu biểu chuẩn** (25 dòng KQKD, 48 dòng LCTT, 136 dòng
+  CĐKT), có từ 2004–2009 đến 2025, đơn vị VND. Đủ dòng cho cả 9 tín hiệu. Có dòng `Proceeds from issuance of
+  shares`, nên đo được phát hành thu tiền mà không lẫn cổ phiếu thưởng. Nguồn cảnh báo vài đẳng thức mẫu biểu lệch
+  ở các kỳ 2008–2011, ngoài giai đoạn dùng.
+
+## T3 — F-score trong nhóm giá trị: ĐĂNG KÝ (03/12/2026, chưa chạy trên dữ liệu thật)
+
+Script: `scripts/research_fscore.py`. Test trên dữ liệu giả: `tests/test_research_fscore.py`.
+`n_trials` cộng dồn: 4 (T1, T2) + 2 (T3-H1, T3-H2) = **6**.
+
+### Mốc thời gian
+
+- **Lập danh mục:** phiên cuối tháng 5 năm Y, dùng BCTC năm tài chính Y−1, tức trễ 5 tháng. Bài trễ 4 tháng. Tôi chọn
+  5 tháng vì kho không có ngày công bố BCTC, còn hạn nộp BCTC kiểm toán là 90 ngày và có mã xin gia hạn. Số mã đủ
+  điều kiện ở hai mốc gần như nhau (bước 0).
+- **Giữ:** 12 tháng, 6/Y → 5/Y+1.
+- **Ngoài mẫu (dùng để quyết định):** các lần lập Y = 2021 … 2026, tức BCTC năm 2020 trở đi, tới tháng trọn cuối cùng
+  có dữ liệu. Lần lập 2026 mới có một phần năm giữ. Không lấy lần lập 2020 (BCTC 2019) vì năm 2019 có thể nằm trong
+  mẫu 2009–2019 của bài.
+- **Mô tả (không quyết định):** lần lập 2017–2020. Giai đoạn này thiên lệch người sống sót, vì kho không có mã ngừng
+  giao dịch trước 2022.
+
+### Vũ trụ mã ở mỗi lần lập Y
+
+Mã cổ phiếu 3 chữ trong kho, sàn nào cũng được, phải thoả **đủ** các điều kiện:
+- **Phi tài chính:** `primary_industry` không phải "Ngân hàng", "Bảo hiểm" hay "Chứng khoán & Đầu tư tài chính", như
+  bài. Mã chưa phân ngành được giữ lại.
+- Có bar trong tháng 5/Y và GTGD TB 20 phiên tính đến phiên đó **≥ 1 tỷ**.
+  - Bài không lọc thanh khoản, và nói chiều mua chỉ có ý nghĩa ở mã nhỏ. T2 cho thấy ngưỡng 5 tỷ loại hết nhóm mã nhỏ.
+  - 1 tỷ/phiên vẫn đủ cho một vị thế cỡ nhà đầu tư cá nhân, và còn khoảng 230–320 mã mỗi năm (bước 0).
+  - Ngưỡng chốt ở đây, trước khi tính bất kỳ lợi suất nào.
+- Có `issue_share`, vốn chủ sở hữu năm Y−1 > 0, có giá cuối 12/Y−1 và cuối 5/Y.
+- Tính được F-score, tức có đủ BCTC các năm Y−1, Y−2, Y−3 (bài cũng đòi 3 năm liên tiếp).
+
+### F-score (9 tín hiệu Piotroski, mỗi tín hiệu 0/1)
+
+Ký hiệu: t = năm Y−1. TA = `Total assets`. NI = `Net profit after tax`. CFO = `Net cash flows from operating
+activities`.
+
+| Tín hiệu | Bằng 1 khi |
+|---|---|
+| ROA | NI_t / TA_{t−1} > 0 |
+| CFO | CFO_t / TA_{t−1} > 0 |
+| ΔROA | NI_t / TA_{t−1} > NI_{t−1} / TA_{t−2} |
+| ACCRUAL | CFO_t > NI_t |
+| ΔLEVER | `Long term borrowings`_t / TA bình quân(t, t−1) **<** cùng tỉ số năm t−1 |
+| ΔLIQUID | `Short term assets` / `Short term liabilities`: năm t > năm t−1 |
+| EQ_OFFER | `Proceeds from issuance of shares`_t ≤ 0, tức không phát hành thu tiền |
+| ΔMARGIN | `Gross profit` / `Net revenue`: năm t > năm t−1 |
+| ΔTURN | `Net revenue`_t / TA_{t−1} > `Net revenue`_{t−1} / TA_{t−2} |
+
+- Thiếu `Long term borrowings` hoặc `Proceeds from issuance of shares` thì coi là 0.
+- Thiếu dòng nào khác, hoặc TA ≤ 0, nợ ngắn hạn ≤ 0, doanh thu thuần ≤ 0, thì mã-năm đó không tính được F-score và
+  bị loại. Báo cáo đếm số mã bị loại vì lý do này.
+- ΔLEVER dùng dấu `<` chặt như Piotroski. Mã không có nợ vay dài hạn cả hai năm được 0 điểm ở tín hiệu này.
+
+### Danh mục
+
+- **BM** = `Owners' equity` năm Y−1 (không có thì lấy `Equity`) / (giá điều chỉnh cuối 12/Y−1 × 1000 ×
+  `issue_share`). Cùng xấp xỉ mẫu số như T2: ở T2, SIZE theo số CP hiện tại trùng 99 % tercile với SIZE theo vốn góp.
+- **Nhóm giá trị** = 30 % mã có BM cao nhất trong vũ trụ (BM ≥ phân vị 70 %), như ngưỡng 30/70 của bài.
+- **High-F** = nhóm giá trị có F ≥ 7. **Low-F** = nhóm giá trị có F ≤ 2 (chỉ mô tả).
+- Mỗi danh mục: **trọng số bằng nhau lúc mua cuối 5/Y, giữ nguyên 12 tháng**.
+- Mã ngừng giao dịch giữa chừng: đứng giá bar cuối (lợi suất 0) tới hết năm giữ.
+- High-F có < 3 mã thì năm đó cầm tiền: lợi suất 0, không phí.
+- **Phí:** 0,4 % trừ vào tháng 6 mỗi năm, cho cả High-F lẫn nhóm giá trị.
+
+### Chuẩn so sánh
+
+- **Toàn nhóm giá trị (EW):** câu hỏi chính của bài (High − All).
+- **VNINDEX:** chỉ số giá, không trừ phí. Bài dùng lợi suất điều chỉnh theo VN-Index. Chuẩn này giữ theo bài dù T2 đã
+  cho thấy VNINDEX rất mạnh giai đoạn 2022–2026 (xem phần Kết quả của T2).
+
+### Giả thuyết (một phía, trên chuỗi lợi suất tháng ngoài mẫu)
+
+- **H1:** TB(High-F − toàn nhóm giá trị) > 0. Câu hỏi: lọc F-score có thêm gì so với chỉ mua mã giá trị không?
+- **H2:** TB(High-F − VNINDEX) > 0. Câu hỏi: có hơn mua chỉ số không?
+
+### Kiểm định và luật quyết định
+
+- Giống T2: sign-flip 20.000 lần (hạt giống 20261203) trên chuỗi chênh lệch tháng.
+- Báo ρ₁. Nếu |ρ₁| > 2/√n thì chạy thêm sign-flip theo khối 3 tháng và lấy p lớn hơn.
+- **ĐẠT** khi cả hai p × 6 < 0,1, tức p < 0,0167.
+- KHÔNG ĐẠT thì ghi kết quả và dừng. Không thử ngưỡng F khác (≥ 6, ≥ 8), ngưỡng BM khác (20/80, tercile), trễ 4 tháng,
+  ngưỡng thanh khoản khác, hay giữ 6 tháng / 24 tháng.
+
+### Báo cáo mô tả (không dùng để quyết định)
+
+- Mỗi lần lập 2017–2026: số mã trong vũ trụ, nhóm giá trị, High-F, Low-F, số mã không tính được F-score, trung vị BM.
+- Lợi suất mỗi năm giữ: High-F, toàn nhóm giá trị, Low-F, VNINDEX.
+- **Trung vị** lợi suất 12 tháng của từng mã High-F trừ VNINDEX, chỉ tính năm giữ trọn. Bài báo cáo trung vị
+  −0,2 % dù TB là +14,3 %.
+- Cộng dồn giai đoạn lập 2017–2020, để so chiều với bài.
+
+### Dữ liệu
+
+- Ba BCTC năm lấy từ nguồn cho mọi mã phi tài chính từng có GTGD TB20 ≥ 1 tỷ ở một cuối tháng 5 trong 2017–2026.
+- Chỉ giữ các dòng cần dùng, lưu cache ngoài kho (`~/vnstock_research/fscore_cache.json`).
+- Mã nào có một BCTC trả rỗng hoặc lỗi thì không ghi cache, lượt sau tải lại. Gặp 20 mã rỗng liền thì hỏi VCB; VCB
+  cũng rỗng thì dừng tải.
+- Mã thiếu BCTC chia làm hai nhóm, giống T2:
+  - **Đã ngừng giao dịch** (bar cuối cũ hơn 60 ngày): bị loại, báo cáo liệt kê tên.
+  - **Còn giao dịch:** thiếu > 5 % thì **không ra kết luận**. Chạy lại để tải tiếp; sau 2 lượt vẫn thiếu thì T3 dừng,
+    ghi "không đủ dữ liệu". Không nới ngưỡng.
+- VNINDEX lấy từ nguồn, giữ trong bộ nhớ, cắt ở phiên cuối của kho. Tháng trọn cuối cùng tính giống T2 (phiên cuối
+  từ ngày 25 trở đi).
+- Không ghi gì vào `data_warehouse`.
