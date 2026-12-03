@@ -122,21 +122,19 @@ def _fetch_statements(sym: str) -> "dict | None":
     return parse_statements(dfs)
 
 
-def _complete(d) -> bool:
-    """Có ít nhất một năm mang dòng của cả ba BCTC."""
-    return isinstance(d, dict) and any(
-        isinstance(v, dict) and {"ni", "cfo", "ta"} <= set(v) for v in d.values())
-
-
 def load_statements(syms: list[str], cache_path: Path, fetch=_fetch_statements, allow_fetch: bool = True,
                     log=lambda s: print(s, file=sys.stderr)) -> "tuple[dict, list[str], list[str]]":
-    """(BCTC theo mã, mã thiếu, lỗi). Cùng kỷ luật cache với T2: rỗng/lỗi không ghi, nguồn câm thì dừng."""
+    """(BCTC theo mã, mã thiếu, lỗi). Cùng kỷ luật cache với T2: rỗng/lỗi không ghi, nguồn câm thì dừng.
+
+    "Đã tải" = cả ba BCTC KHÔNG rỗng (`fetch` trả dict, kể cả dict không khớp dòng nào — vd mẫu biểu
+    ngân hàng): mã đó vào cache và nếu thiếu dòng thì rơi vào nhóm "không tính được F", KHÔNG bị
+    tính là thiếu BCTC. Mã đối chứng chỉ cần không rỗng (VCB dùng mẫu biểu ngân hàng)."""
     try:
         cache = json.loads(cache_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         cache = {}
     errors: list[str] = []
-    todo = [s for s in syms if not _complete(cache.get(s))]
+    todo = [s for s in syms if not isinstance(cache.get(s), dict)]
     streak = 0
     if allow_fetch:
         for k, s in enumerate(todo, 1):
@@ -145,14 +143,14 @@ def load_statements(syms: list[str], cache_path: Path, fetch=_fetch_statements, 
             except Exception as e:
                 errors.append(f"{s}: {type(e).__name__}")
                 got = False
-            if got and _complete(got):
+            if isinstance(got, dict):
                 cache[s], streak = got, 0
             elif got is not False:
                 errors.append(f"{s}: rỗng")
                 streak += 1
             if streak >= SILENT_STREAK:
                 try:
-                    alive = _complete(fetch(CANARY))
+                    alive = isinstance(fetch(CANARY), dict)
                 except Exception:
                     alive = False
                 if not alive:
@@ -163,7 +161,7 @@ def load_statements(syms: list[str], cache_path: Path, fetch=_fetch_statements, 
             if k % 25 == 0 or k == len(todo):
                 wf._save_cache(cache, cache_path)
                 log(f"[T3] BCTC {k}/{len(todo)} (lỗi {len(errors)})")
-    data = {s: cache[s] for s in syms if _complete(cache.get(s))}
+    data = {s: cache[s] for s in syms if isinstance(cache.get(s), dict)}
     return data, [s for s in syms if s not in data], errors
 
 
@@ -390,11 +388,18 @@ def main(argv: "list[str] | None" = None) -> int:
     print("[T3] đọc giá…", file=sys.stderr)
     daily = wf._read_daily(wh)
     shares = wf._read_shares(wh)
-    data_end = max(df["time"].iloc[-1] for df in daily.values() if len(df))
+    data_end = max((df["time"].iloc[-1] for df in daily.values() if len(df)), default=None)
+    if data_end is None:
+        print("[T3] ❌ kho không có giá")
+        return 2
     last = min(wf.data_last_month(data_end), wf.last_complete_month(today))
     months = list(range(mk(min(FORMATIONS) - 1, 1), last + 1))
     px = wf.build_panel(daily, months).px
-    mkt, vnote = wf._vnindex(months, today, data_end)
+    try:
+        mkt, vnote = wf._vnindex(months, today, data_end)
+    except Exception as e:
+        print(f"[T3] ❌ không lấy được VNINDEX từ nguồn: {type(e).__name__}: {e}")
+        return 2
     gtgd, need = candidates(daily, shares, industry)
     print(f"[T3] cần BCTC năm của {len(need)} mã (cache {a.cache})…", file=sys.stderr)
     stm, missing, errors = load_statements(need, Path(a.cache), allow_fetch=not a.no_fetch)

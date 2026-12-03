@@ -164,6 +164,7 @@ def test_fee_first_month_and_cash_when_few(fs):
     flat = pd.DataFrame(10.0, index=px.index, columns=px.columns)
     res = fs.run(flat, pd.Series(1000.0, index=px.index), gtgd, shares, stm, industry)
     assert res.high[fs.mk(2022, 6)] == pytest.approx(-fs.FEE)
+    assert res.value[fs.mk(2022, 6)] == pytest.approx(-fs.FEE)        # chuẩn H1 cũng chịu phí
     assert res.value[fs.mk(2022, 7)] == pytest.approx(0.0)
     assert res.vni[fs.mk(2022, 6)] == pytest.approx(0.0)
     u = fs.formation(2022, flat, gtgd, shares, stm, industry)
@@ -214,3 +215,20 @@ def test_empty_or_error_not_cached_and_silent_source_stops(fs, tmp_path):
     _, missing, errors = fs.load_statements(syms, tmp_path / "d.json", fetch=dead, log=lambda s: None)
     assert len(missing) == 40 and "nguồn câm" in errors[-1]
     assert len(calls) == fs.SILENT_STREAK + 1        # 20 mã + 1 lần hỏi mã đối chứng rồi dừng
+
+
+def test_canary_with_bank_template_keeps_fetching(fs, tmp_path):
+    """VCB trả BCTC mẫu ngân hàng (không khớp dòng nào ⇒ dict rỗng) vẫn là nguồn SỐNG; mã khác mẫu
+    biểu vào cache (rơi vào 'không tính được F'), không bị đếm là thiếu BCTC."""
+    def fetch(s):
+        if s == fs.CANARY or s == "FIN":
+            return {}
+        if s.startswith("E"):
+            return None
+        return {"2024": {"ni": 1.0}}
+
+    syms = [f"E{i:02d}" for i in range(25)] + ["FIN", "OK1"]
+    data, missing, errors = fs.load_statements(syms, tmp_path / "c.json", fetch=fetch, log=lambda s: None)
+    assert not any("nguồn câm" in e for e in errors)
+    assert set(data) == {"FIN", "OK1"} and len(missing) == 25
+    assert fs.fscore(data["FIN"], 2024) is None

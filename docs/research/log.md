@@ -470,3 +470,13 @@ activities`.
 - VNINDEX lấy từ nguồn, giữ trong bộ nhớ, cắt ở phiên cuối của kho. Tháng trọn cuối cùng tính giống T2 (phiên cuối
   từ ngày 25 trở đi).
 - Không ghi gì vào `data_warehouse`.
+
+Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu thật):
+- **"Đã tải BCTC"** nghĩa là nguồn trả cả ba BCTC **không rỗng**. Mã như vậy được ghi cache dù không khớp dòng nào
+  (ví dụ mẫu biểu ngân hàng của một mã chưa phân ngành). Nếu thiếu dòng thì mã đó vào nhóm "không tính được F-score",
+  **không** bị tính là thiếu BCTC ở cửa 5 %.
+- **Mã đối chứng VCB** chỉ cần trả BCTC không rỗng là coi như nguồn còn sống. VCB dùng mẫu biểu ngân hàng, nên không
+  được đòi các dòng của mẫu phi tài chính.
+- Lỗi lấy VNINDEX hoặc kho không có giá thì thoát mã 2, kèm thông báo.
+
+Không đổi quy tắc, vũ trụ, phí, chuẩn hay ngưỡng quyết định.
