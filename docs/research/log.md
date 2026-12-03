@@ -108,6 +108,43 @@ Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu
 chuỗi có bước nhảy, μ và placebo bỏ cửa sổ của cả kỳ bị bỏ, placebo không tính được thì H1 không đạt. Không đổi
 quy tắc, mẫu, phí hay ngưỡng quyết định.
 
-### Kết quả
+### Kết quả (chạy 🖥️ desktop 03/12/2026, commit `9bcd3e4`)
 
-*(chưa chạy)*
+**KẾT LUẬN: KHÔNG ĐẠT.** Theo luật đã đăng ký: dừng T1, không thử cửa sổ khác (PRE2, PRE3…), không gộp mẫu sau khi
+đã xem kết quả. Paper Tết 2027 vẫn ghi nhật ký (không tốn gì) nhưng không phải tín hiệu dùng tiền.
+
+Dữ liệu: VNINDEX từ nguồn 28/07/2000 → 03/12/2026 (6.377 phiên, lệch kho 0,00 % trên 725 phiên chồng). VN30 từ
+nguồn chỉ có từ 11/05/2020.
+
+**S2 — VNINDEX Tết 2001–2011 (dùng để quyết định), n = 11:**
+
+| | TB | Số kỳ > 0 |
+|---|---|---|
+| R (thô) | +2,43 % | |
+| X (vượt mức trôi; μ = +0,0376 %/ngày) | +2,16 % | 7/11 |
+| N (ròng sau phí 0,4 %) | +2,03 % | |
+
+| Giả thuyết | sign-flip | placebo | p cuối | p × 2 |
+|---|---|---|---|---|
+| H1: TB X > 0 | 0,0674 | 0,0746 | 0,0746 | **0,149** |
+| H2: TB N > 0 | 0,0830 | — | 0,0830 | **0,166** |
+
+ρ₁ = −0,31 (ngưỡng ±0,60) nên không cần lật theo khối. Chiều dương nhưng không đủ mạnh trên 11 kỳ. Trung bình bị
+kéo bởi vài kỳ lớn: 2008 +10,8 %, 2001 +8,6 %, 2004 +5,8 %. Có 4/11 kỳ âm sau phí.
+
+**S1 — tái lập VN30 2013–2024:** không làm được trọn. Nguồn chỉ có VN30 từ 05/2020, nên chỉ còn 4 kỳ (2021–2024),
+TB N +1,47 %, 3/4 dương. Kỳ 2021 kéo dài 22 ngày lịch: nguồn thiếu phiên quanh Tết 2021 (năm 2020 và 2021 chỉ có
+235–236 phiên ở cả VNINDEX lẫn VN30, thay vì khoảng 250). Chỉ để tham khảo.
+
+**Nghi vấn log10: gần như chắc chắn ĐÚNG.**
+- Đo trên VN30 2020–2024 (chỉ phần nguồn có, n = 1.133).
+- SD tính bằng log10 là 0,0056, so với 0,0052 của bài; tính bằng ln là 0,0129.
+- Max tính bằng log10 là 0,0225, **trùng khít** max trong Bảng 1 của bài.
+
+⇒ Mọi con số "%" của bài W4413220898 thấp hơn thực khoảng 2,3 lần; hệ số t/z không đổi.
+
+**S3 — Tết 2025–2026 (mô tả):** cả hai kỳ dương. VN30 N lần lượt +1,44 % / +3,46 %; VNINDEX N +0,88 % / +3,51 %.
+Không gộp vào S2 vì luật đăng ký trước không cho.
+
+Ghi chú kỹ thuật: lệnh `Get-Content` của PowerShell 5 đọc file UTF-8 không có BOM thành chữ lỗi; xem file báo cáo
+bằng `Get-Content -Encoding utf8`.
