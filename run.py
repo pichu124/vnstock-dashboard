@@ -755,6 +755,7 @@ def cmd_test(args) -> int:
             "tests/test_horizons_rollout.py",  # few-shot sau P1b, công tắc doctor, bản mẫu (P1b-8, #26)
             "tests/test_research_reentry.py",  # #27 nghiên cứu tái nhập sớm (lõi mô phỏng)
             "tests/test_research_pre_tet.py",  # T1 nghiên cứu hiệu ứng trước Tết (docs/research/log.md)
+            "tests/test_research_wf_inventory.py",  # T2 bước 0: kiểm kê dữ liệu walk-forward
             "tests/test_reports.py",
             "tests/test_report_vision.py",    # Claude Code đọc ảnh báo cáo không có lớp text
             "tests/test_report_digest.py",

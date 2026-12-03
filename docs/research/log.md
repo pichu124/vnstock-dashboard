@@ -148,3 +148,23 @@ Không gộp vào S2 vì luật đăng ký trước không cho.
 
 Ghi chú kỹ thuật: lệnh `Get-Content` của PowerShell 5 đọc file UTF-8 không có BOM thành chữ lỗi; xem file báo cáo
 bằng `Get-Content -Encoding utf8`.
+
+---
+
+## T2 — Walk-forward chọn quy tắc (bước 0: kiểm kê dữ liệu, 03/12/2026)
+
+Bài gốc: W4318571783 (Nguyen 2022, Applied Finance Letters 11). Ghi chú đọc: `docs/research/doc-toan-van-trung-dai-han.md`
+mục 1. Ngoài mẫu sạch tự nhiên: 7/2022 → nay.
+
+**Chưa đăng ký thiết kế.** Kho chưa có sẵn hai biến của bài theo thời điểm:
+- vốn hoá lịch sử (SIZE): chỉ có số CP hiện tại;
+- vốn chủ sở hữu năm t−1 (BM): `fundamentals_history` chỉ có từ 08/2025.
+
+Vì vậy bước 0 chạy `scripts/research_wf_inventory.py`. Script chỉ **đếm độ phủ dữ liệu**: số mã có giá, có thanh
+khoản, đủ lịch sử ở từng tháng 6, mã ngừng giao dịch, sự kiện quyền, và bảng cân đối năm từ nguồn. Script **không
+tính lợi suất** của bất kỳ quy tắc nào, nên thiết kế chốt sau bước này vẫn là đăng ký trước. `n_trials` không đổi.
+
+### Kết quả bước 0
+
+*(chưa chạy)*
+
