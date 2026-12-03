@@ -46,7 +46,8 @@ ALPHA = 0.1
 BLOCK = 3
 VARS = ("SIZE", "BM", "MOM", "BETA")
 DEFAULT_CACHE = Path.home() / "vnstock_research" / "wf_bs_cache.json"
-MAX_MISSING_BS = 0.05                # thiếu BCTC > 5 % số mã cần ⇒ không ra kết luận
+MAX_MISSING_BS = 0.05                # thiếu BCTC > 5 % số mã CÒN GIAO DỊCH cần ⇒ không ra kết luận
+STALE_DAYS = 60                      # bar cuối cũ hơn 60 ngày ⇒ mã đã ngừng giao dịch
 SILENT_STREAK = 20                   # 20 mã rỗng liền ⇒ hỏi mã đối chứng
 CANARY = "VCB"
 
@@ -374,6 +375,16 @@ def load_bs(syms: list[str], cache_path: Path, fetch=_fetch_bs, allow_fetch: boo
              "missing": [s for s in syms if not _has_equity(cache.get(s))]}, errors)
 
 
+def split_missing(missing: list[str], daily: dict, data_end: date) -> "tuple[list[str], list[str]]":
+    """(đã ngừng giao dịch, còn giao dịch) — theo bar cuối trong kho so với phiên cuối của kho."""
+    stale, active = [], []
+    for s in missing:
+        df = daily.get(s)
+        last = df["time"].iloc[-1] if df is not None and len(df) else None
+        (stale if last is None or (data_end - last).days > STALE_DAYS else active).append(s)
+    return stale, active
+
+
 def _has_equity(d) -> bool:
     return isinstance(d, dict) and any(isinstance(v, dict) and "equity" in v for v in d.values())
 
@@ -451,9 +462,9 @@ def report(res: Result, notes: list[str], n_random: int = N_RANDOM, missing_frac
                        f"{_p(t.p_block)} | {_p(t.p_final)} | {_p(t.p_final * N_TRIALS)} |")
     ok = all(t is not None and t.p_final * N_TRIALS < ALPHA for t in tests.values())
     if missing_frac > MAX_MISSING_BS:
-        out += ["", f"**H1/H2: KHÔNG ĐỦ DỮ LIỆU** — thiếu BCTC {missing_frac:.0%} số mã cần "
-                    f"(> {MAX_MISSING_BS:.0%}); chạy lại để tải tiếp (cache giữ phần đã có). "
-                    "Bảng trên chỉ để soi lỗi, không phải kết quả."]
+        out += ["", f"**H1/H2: KHÔNG ĐỦ DỮ LIỆU** — thiếu BCTC {missing_frac:.0%} số mã còn giao dịch "
+                    f"(> {MAX_MISSING_BS:.0%}); chạy lại để tải tiếp (cache giữ phần đã có). Sau 2 lượt "
+                    "vẫn thiếu thì T2 dừng ở đây (log.md). Bảng trên chỉ để soi lỗi, không phải kết quả."]
     elif any(t is None for t in tests.values()):
         out += ["", "**H1/H2: KHÔNG ĐỦ DỮ LIỆU** (< 6 tháng ngoài mẫu)."]
     else:
@@ -498,9 +509,10 @@ def _read_shares(warehouse: Path) -> dict:
     return out
 
 
-def _vnindex(months: list[int], today: date) -> "tuple[pd.Series, str]":
+def _vnindex(months: list[int], today: date, data_end: date) -> "tuple[pd.Series, str]":
     import vnstock_updater as up
     df = up._fetch_prices("VNINDEX", "2010-01-01", today.isoformat())
+    df = df[pd.to_datetime(df["time"]).dt.date <= data_end]          # khớp phiên cuối của kho
     t = pd.to_datetime(df["time"])
     c = df["close"].astype(float).where(lambda x: x <= 5000, lambda x: x / 1000)
     s = pd.Series(c.to_numpy(), index=(t.dt.year * 12 + t.dt.month - 1).to_numpy()).groupby(level=0).last()
@@ -526,7 +538,7 @@ def main(argv: "list[str] | None" = None) -> int:
     panel = build_panel(daily, months)
     shares = _read_shares(wh)
     try:
-        mkt, vnote = _vnindex(months, today)
+        mkt, vnote = _vnindex(months, today, data_end)
     except Exception as e:
         print(f"[T2] ❌ không lấy được VNINDEX từ nguồn: {type(e).__name__}: {e}")
         return 2
@@ -541,8 +553,13 @@ def main(argv: "list[str] | None" = None) -> int:
     notes.append("Trùng tercile SIZE 6/2026 (số CP hiện tại vs vốn góp 2025/10.000): "
                  + ("—" if agree is None else f"{agree:.0%}"))
     notes.append(f"Phiên cuối trong kho {data_end} ⇒ tháng trọn cuối cùng {ym(last)[1]:02d}/{ym(last)[0]}")
+    stale, active = split_missing(bs["missing"], daily, data_end)
+    notes.append(f"Thiếu BCTC — mã đã ngừng giao dịch ({len(stale)}, bị loại, ghi nhận thiên lệch): "
+                 f"{', '.join(stale) or 'không có'}")
+    notes.append(f"Thiếu BCTC — mã còn giao dịch ({len(active)}): {', '.join(active) or 'không có'}")
+    n_active = sum(1 for s in need if s not in stale)
     res = walk_forward(panel, mkt, shares, bs["equity"])
-    text = report(res, notes, missing_frac=len(bs["missing"]) / len(need) if need else 0.0)
+    text = report(res, notes, missing_frac=len(active) / n_active if n_active else 0.0)
     print(text)
     if a.out:
         Path(a.out).write_text(text + "\n", encoding="utf-8")

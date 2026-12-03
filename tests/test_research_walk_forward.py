@@ -263,12 +263,20 @@ def test_missing_bs_blocks_verdict(wf):
 
 
 def test_beta_ignores_gap_months(wf):
-    """Tháng có bar ngay sau chuỗi tháng trống không được tính là lợi suất MỘT tháng."""
-    months = wf.month_grid(wf.mk(2020, 1), wf.mk(2020, 6))
-    p = wf.build_panel(_daily({"AAA": [10, None, None, 20, 21, 22]}, start=(2020, 1)), months)
-    col, hb = p.px["AAA"], p.has_bar["AAA"]
-    r = (col / col.shift(1) - 1).where(hb & hb.shift(1, fill_value=False))
-    assert np.isnan(r[wf.mk(2020, 4)]) and r[wf.mk(2020, 5)] == pytest.approx(0.05)
+    """Mã chỉ có bar cách tháng: không cặp tháng liền nào ⇒ 0 lợi suất hợp lệ ⇒ bị loại khỏi vũ trụ
+    (code cũ gộp hai tháng thành một lợi suất và vẫn đủ 24 quan sát)."""
+    panel, mkt, shares, equity = _world(wf, n=12)
+    sym = sorted(shares)[5]
+    odd = [m for m in panel.months if m % 2 == 1 and m < wf.mk(2022, 6)]
+    panel.has_bar.loc[odd, sym] = False
+    assert sym not in wf.formation_vars(2022, panel, mkt, shares, equity).index
+    assert sorted(shares)[6] in wf.formation_vars(2022, panel, mkt, shares, equity).index
+
+
+def test_split_missing(wf):
+    daily = {"OLD": pd.DataFrame({"time": [date(2024, 1, 5)]}),
+             "NEW": pd.DataFrame({"time": [date(2026, 11, 27)]})}
+    assert wf.split_missing(["OLD", "NEW", "GONE"], daily, date(2026, 11, 28)) == (["OLD", "GONE"], ["NEW"])
 
 
 def test_gtgd_ignores_nan_volume(wf):
