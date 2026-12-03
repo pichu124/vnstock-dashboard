@@ -46,28 +46,34 @@ def _tet_closed(pt):
     return closed
 
 
-def _series(pt, start, end, boost=0.0, noise=0.0, seed=1, closed=None):
-    """Giá đi ngang + nhiễu; 5 phiên trước Tết mỗi phiên +boost (log)."""
+def _series(pt, start, end, boost=0.0, noise=0.0, seed=1, closed=None, post_boost=0.0):
+    """Giá đi ngang + nhiễu; 5 phiên trước Tết mỗi phiên +boost (log), 5 phiên sau +post_boost."""
     dates = _sessions(start, end, closed or _tet_closed(pt))
-    pre = set()
+    pre, post = set(), set()
     for tet in pt.TET.values():
         idx = [k for k, d in enumerate(dates) if d < tet]
         if idx and (tet - dates[idx[-1]]).days <= 10:
             pre.update(idx[-5:])
+            post.update(range(idx[-1] + 1, idx[-1] + 6))
     rng = random.Random(seed)
     lc, closes = math.log(1000.0), []
     for k in range(len(dates)):
         if k:
-            lc += (boost if k in pre else 0.0) + rng.gauss(0, noise)
+            lc += (boost if k in pre else post_boost if k in post else 0.0) + rng.gauss(0, noise)
         closes.append(math.exp(lc))
     return dates, closes
 
 
-def test_tet_table_complete(pt):
-    assert set(pt.TET) == set(range(2001, 2028))
-    for y, t in pt.TET.items():
-        assert t.year == y and date(y, 1, 20) <= t <= date(y, 2, 20)
-    assert pt.TET[2007] == date(2007, 2, 17)      # âm lịch VN, khác Trung Quốc
+def test_tet_table_pinned(pt):
+    """Ghim đủ 27 ngày mùng 1 (âm lịch VN; 2007 là 17/02, khác Trung Quốc)."""
+    expected = ["2001-01-24", "2002-02-12", "2003-02-01", "2004-01-22", "2005-02-09",
+                "2006-01-29", "2007-02-17", "2008-02-07", "2009-01-26", "2010-02-14",
+                "2011-02-03", "2012-01-23", "2013-02-10", "2014-01-31", "2015-02-19",
+                "2016-02-08", "2017-01-28", "2018-02-16", "2019-02-05", "2020-01-25",
+                "2021-02-12", "2022-02-01", "2023-01-22", "2024-02-10", "2025-01-29",
+                "2026-02-17", "2027-02-06"]
+    assert [pt.TET[y].isoformat() for y in sorted(pt.TET)] == expected
+    assert pt.S2_REQUIRED == 11
 
 
 def test_event_picks_last_session_before_tet_and_five_back(pt):
@@ -103,7 +109,8 @@ def test_event_before_sample_start_is_skipped(pt):
 
 
 def test_drift_excludes_tet_windows(pt):
-    dates, closes = _series(pt, date(2004, 1, 1), date(2011, 12, 31), boost=0.01)
+    """Cửa sổ loại là [T−5, T+5]: tăng cả trước lẫn sau Tết vẫn cho μ = 0."""
+    dates, closes = _series(pt, date(2004, 1, 1), date(2011, 12, 31), boost=0.01, post_boost=0.02)
     idx = pt.all_tet_idx(dates, closes)
     assert pt.drift(dates, closes, date(2004, 1, 1), date(2011, 12, 31), idx) == pytest.approx(0.0)
 
@@ -134,7 +141,7 @@ def test_decide_passes_planted_effect(pt):
     pt.fill_excess(evs, mu)
     v = pt.decide(dates, closes, evs, *pt.S2, mu, idx, n_random=2000)
     assert v.n == 11 and v.p_x == pytest.approx(1 / 2 ** 11)
-    assert v.p_h1 >= max(v.p_x, v.p_placebo)
+    assert 0 < v.p_placebo < 0.01 and v.p_h1 >= max(v.p_x, v.p_placebo)
     assert v.passed
 
 
@@ -175,6 +182,32 @@ def test_load_csv_investing_style(pt, tmp_path):
                  '"02/02/2011","1,220.00","1,210.00"\n', encoding="utf-8")
     dates, closes = pt.load_csv(str(f), dayfirst=True)
     assert dates == [date(2011, 2, 2), date(2011, 2, 3)] and closes == [1220.0, 1234.5]
+
+
+def test_load_csv_vietnamese_decimal_comma(pt, tmp_path):
+    """investing.com bản tiếng Việt: "1.041,33" — không được đọc thành 1,04133."""
+    f = tmp_path / "vni_vn.csv"
+    f.write_text('"Ngày","Lần cuối"\n"02/02/2007","985,40"\n"05/02/2007","998,12"\n'
+                 '"06/02/2007","1.041,33"\n', encoding="utf-8")
+    dates, closes = pt.load_csv(str(f), dayfirst=True)
+    assert dates[-1] == date(2007, 2, 6) and closes == [985.40, 998.12, 1041.33]
+
+
+def test_jump_in_series_drops_it(pt, tmp_path):
+    def fake(sym, *_):
+        ds = _sessions(date(2012, 1, 2), date(2012, 3, 1))
+        cs = [1000.0] * len(ds)
+        cs[10] = 1.0                                   # sai đơn vị một phiên
+        return ds, cs
+    series, notes = pt.load_all(tmp_path, {}, False, date(2026, 12, 3), fetch=fake)
+    assert not series["VN30"][0] and any("BỎ chuỗi" in n for n in notes)
+
+
+def test_short_source_history_gives_no_verdict(pt):
+    """Nguồn chỉ có từ 2005-06 ⇒ thiếu kỳ 2001–2005 ⇒ KHÔNG được ra ĐẠT trên 6 kỳ còn lại."""
+    vi = _series(pt, date(2005, 6, 1), date(2026, 3, 31), boost=0.01, noise=0.002)
+    text = pt.report({"VNINDEX": vi, "VN30": ([], [])}, [], n_random=200)
+    assert "KHÔNG ĐỦ DỮ LIỆU" in text and "ĐẠT**" not in text and "6/11" in text
 
 
 def test_load_csv_rejects_unknown_columns(pt, tmp_path):

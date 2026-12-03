@@ -58,6 +58,8 @@ S2 = (date(2000, 1, 1), date(2011, 12, 31))
 S3 = (date(2025, 1, 1), date(2026, 12, 31))
 PAPER = {"sd": 0.0052, "min": -0.0302, "max": 0.0225, "pre2": 0.0031, "pre5": 0.0023}
 UNIT_TOL = 0.15
+S2_REQUIRED = len([y for y, t in TET.items() if S2[0] <= t <= S2[1]])   # đủ 11 kỳ mới quyết
+MAX_DAILY_JUMP = 0.5        # |ln(c_k/c_{k−1})| > 0,5 ⇒ chuỗi hỏng (sai đơn vị/định dạng số)
 
 
 @dataclass
@@ -127,11 +129,13 @@ def drift(dates, closes, lo: date, hi: date, event_idx: list[int]) -> float:
 
 
 def all_tet_idx(dates, closes) -> list[int]:
+    """Phiên cuối trước MỌI mùng 1 có trong chuỗi — kể cả kỳ bị bỏ, để μ và placebo không
+    nuốt cửa sổ Tết thật của kỳ đó."""
     out = []
-    for y, tet in TET.items():
-        ev = find_event(dates, closes, y, tet)
-        if not ev.skip:
-            out.append(ev.i1)
+    for tet in TET.values():
+        i = bisect_left(dates, tet) - 1
+        if i >= 0 and (tet - dates[i]).days <= 30:
+            out.append(i)
     return out
 
 
@@ -243,12 +247,14 @@ def decide(dates, closes, evs: list[Event], lo: date, hi: date, mu: float,
     p_xb = block_sign_flip_p(xs, n_random=n_random) if need_block else None
     p_nb = block_sign_flip_p(ns, n_random=n_random) if need_block else None
     p_pl = placebo_p(dates, closes, lo, hi, n, _mean(xs), mu, tet_idx, n_random)
-    p_h1 = max(p for p in (p_x, p_xb, p_pl) if p is not None and not math.isnan(p))
+    # placebo không tính được ⇒ p cuối H1 = NaN ⇒ không bao giờ ĐẠT (log.md: max của cả ba)
+    p_h1 = float("nan") if math.isnan(p_pl) else max(p for p in (p_x, p_xb, p_pl) if p is not None)
     p_h2 = max(p for p in (p_n, p_nb) if p is not None)
     return Verdict(n, _mean([e.r for e in ok]), _mean(xs), _mean(ns),
                    sum(x > 0 for x in xs) / n, rho, p_x, p_xb, p_pl, p_n, p_nb,
                    p_h1, p_h2,
-                   passed=p_h1 * N_TRIALS < ALPHA and p_h2 * N_TRIALS < ALPHA)
+                   passed=(not math.isnan(p_h1)) and p_h1 * N_TRIALS < ALPHA
+                   and p_h2 * N_TRIALS < ALPHA)
 
 
 # ── Tái lập S1 + nghi vấn log10 ────────────────────────────────────────────────
@@ -300,14 +306,29 @@ def _frame_to_series(df, tcol: str, ccol: str, dayfirst: bool = False):
         return [], []
     t = pd.to_datetime(df[tcol], dayfirst=dayfirst)
     c = df[ccol]
-    if not pd.api.types.is_numeric_dtype(c):          # "1,234.50" kiểu investing.com
-        c = c.astype(str).str.replace(",", "", regex=False)
+    if not pd.api.types.is_numeric_dtype(c):
+        c = c.astype(str).str.strip()
+        if c.str.fullmatch(_VN_NUM).mean() > 0.5:      # "1.041,33" — investing.com bản tiếng Việt
+            c = c.str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+        else:                                          # "1,041.33" — bản tiếng Anh
+            c = c.str.replace(",", "", regex=False)
     pairs = {}
     for d, v in zip(t, pd.to_numeric(c, errors="coerce")):
         if pd.notna(d) and pd.notna(v) and v > 0:
             pairs[d.date()] = _norm(v)
     ds = sorted(pairs)
     return ds, [pairs[d] for d in ds]
+
+
+_VN_NUM = r"\d{1,3}(?:\.\d{3})*,\d+|\d+,\d+"
+
+
+def first_jump(dates: list[date], closes: list[float]) -> "date | None":
+    """Phiên đầu tiên có |ln(c_k/c_{k−1})| > MAX_DAILY_JUMP — dấu hiệu sai đơn vị/định dạng."""
+    for k in range(1, len(closes)):
+        if abs(math.log(closes[k] / closes[k - 1])) > MAX_DAILY_JUMP:
+            return dates[k]
+    return None
 
 
 _TCOLS = ("time", "date", "Date", "Ngày", "ngày")
@@ -406,9 +427,15 @@ def report(series: dict, notes: list[str], n_random: int = N_RANDOM) -> str:
         fill_excess(evs, mu)
         out += [f"Mức trôi μ = {mu * 100:+.4f}%/ngày (5 phiên: {_pct(math.expm1(HOLD * mu))}).", ""]
         out += event_table(evs)
-        verdict = decide(*vi, evs, *S2, mu, idx, n_random)
+        n_ok = sum(not e.skip for e in evs)
+        if n_ok == S2_REQUIRED:
+            verdict = decide(*vi, evs, *S2, mu, idx, n_random)
+        else:
+            out += ["", f"Chỉ {n_ok}/{S2_REQUIRED} kỳ dùng được — mẫu quyết định phải đủ "
+                        f"{S2_REQUIRED} kỳ (log.md)."]
     if verdict is None:
-        out += ["", "**H1/H2: KHÔNG ĐỦ DỮ LIỆU** — không thay mẫu khác (log.md)."]
+        out += ["", "**H1/H2: KHÔNG ĐỦ DỮ LIỆU** — bổ sung năm cũ bằng `--csv VNINDEX=…`; "
+                    "không thay mẫu khác (log.md)."]
     else:
         v = verdict
         out += ["", f"n = {v.n} · TB R {_pct(v.mean_r)} · TB X {_pct(math.expm1(v.mean_x))} · "
@@ -476,9 +503,15 @@ def load_all(warehouse: Path, csvs: dict, dayfirst: bool, today: date,
                 src, how = fetch(sym, start, today.isoformat()), "nguồn (`VNSTOCK_SOURCE`)"
             except Exception as e:           # mạng / API key / nguồn không có mã
                 src, how = ([], []), f"nguồn lỗi ({type(e).__name__}: {e})"
+        jump = first_jump(*src) if src[0] else None
+        if jump:
+            notes.append(f"{sym}: BỎ chuỗi — giá nhảy > e^{MAX_DAILY_JUMP} lần trong một phiên "
+                         f"tại {jump} ({how}); kiểm đơn vị / định dạng số")
+            src = ([], [])
         series[sym] = src
         if not src[0]:
-            notes.append(f"{sym}: KHÔNG có dữ liệu — {how}")
+            if not jump:
+                notes.append(f"{sym}: KHÔNG có dữ liệu — {how}")
             continue
         notes.append(f"{sym}: {how}, {src[0][0]} → {src[0][-1]}, {len(src[0])} phiên; "
                      f"{overlap_note(src, warehouse_series(warehouse, sym))}; giữ trong bộ nhớ, không ghi kho")

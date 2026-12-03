@@ -42,11 +42,14 @@ Một kỳ bị **bỏ** (có ghi lý do trong báo cáo) chỉ khi:
 - phiên T−1 cách mùng 1 hơn 10 ngày lịch (thiếu dữ liệu quanh Tết);
 - không thấy kỳ nghỉ, tức phiên sau T−1 cách T−1 dưới 3 ngày lịch.
 
+**S2 phải đủ cả 11 kỳ (2001–2011) mới ra kết luận.** Thiếu dù một kỳ thì H1/H2 ghi "không đủ dữ liệu" và bổ sung
+bằng CSV. Không quyết trên mẫu đã co lại.
+
 ### Thước đo của mỗi kỳ
 
 - `R` = đóng cửa T−1 / đóng cửa T−6 − 1 (lợi suất thường, trước phí).
 - `X` (vượt mức trôi): `X = ln(1 + R) − 5·μ`. Trong đó μ là trung bình lợi suất log **ngày** của chính chuỗi đó, tính
-  trên cùng giai đoạn mẫu, bỏ mọi phiên nằm trong cửa sổ [T−5, T+5] của bất kỳ kỳ Tết nào. Đây là chuẩn "cầm chỉ số
+  trên cùng giai đoạn mẫu, bỏ mọi phiên nằm trong cửa sổ [T−5, T+5] của bất kỳ kỳ Tết nào (kể cả kỳ bị bỏ). Đây là chuẩn "cầm chỉ số
   một tuần bình thường".
 - `N` (ròng): `N = R − 0,004`. Đây là chuẩn "cầm tiền mặt".
 
@@ -69,7 +72,7 @@ chọn mã.
 - **Placebo ngày ngẫu nhiên** (chỉ cho H1): rút 20.000 bộ, mỗi bộ n "Tết giả", tức n phiên kết thúc ngẫu nhiên, có lặp,
   trong các phiên cách mọi kỳ Tết thật hơn 10 phiên. Mỗi bộ tính trung bình `X`. Khi đó
   `p = (1 + số bộ ≥ thực) / (1 + 20.000)`.
-- **p cuối của H1** = max(p sign-flip, p khối nếu có, p placebo). **p cuối của H2** = max(p sign-flip, p khối nếu có).
+- **p cuối của H1** = max(p sign-flip, p khối nếu có, p placebo); placebo không tính được thì H1 không đạt. **p cuối của H2** = max(p sign-flip, p khối nếu có).
 
 ### Luật quyết định
 
@@ -95,9 +98,15 @@ của bài phải nhân khoảng 2,303.
 - Kho chỉ có VNINDEX từ 02/01/2024 (updater không tải ngược). Script lấy phần cũ từ nguồn qua
   `vnstock_updater._fetch_prices`, nguồn do `VNSTOCK_SOURCE` quyết, và **chỉ giữ trong bộ nhớ, không ghi kho**.
   Phần chồng với kho được đối chiếu và báo trung vị lệch.
+- Chuỗi có phiên nào giá nhảy |ln(c_k/c_{k−1})| > 0,5 thì bị bỏ cả chuỗi, vì đó là dấu hiệu sai đơn vị hoặc sai
+  định dạng số (CSV tiếng Việt ghi "1.041,33").
 - Nguồn không có đủ năm cũ thì được thay bằng CSV ngoài (ví dụ investing.com) qua `--csv MÃ=đường_dẫn`, quy tắc
   giữ nguyên. Báo cáo phải ghi rõ nguồn của từng chuỗi. Nếu không có cả hai, H1/H2 ghi "không đủ dữ liệu",
   **không** thay mẫu khác.
+
+Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu thật): thêm luật "S2 đủ 11 kỳ", luật bỏ
+chuỗi có bước nhảy, μ và placebo bỏ cửa sổ của cả kỳ bị bỏ, placebo không tính được thì H1 không đạt. Không đổi
+quy tắc, mẫu, phí hay ngưỡng quyết định.
 
 ### Kết quả
 
