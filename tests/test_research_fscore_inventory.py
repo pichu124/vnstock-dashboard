@@ -97,5 +97,27 @@ def test_probe_lists_names_then_diffs(inv):
     assert "`cash_flow`: rỗng" in text and "`balance_sheet`: lỗi ValueError" in text
 
 
+def test_probe_base_is_first_successful_ticker(inv):
+    def fetch(t, stmt):
+        if t == "AAA":
+            raise ValueError("down")
+        return pd.DataFrame({"period": ["2025"], "name": [f"{t} line"], "value": [1.0]})
+    text = "\n".join(inv.probe_statements(["AAA", "BBB", "CCC"], fetch))
+    assert "1 dòng:\n  - BBB line" in text
+    assert "thiếu 1 dòng so với BBB; dòng riêng (1):\n  - CCC line" in text
+
+
+def test_load_industry_skips_null(inv, tmp_path):
+    (tmp_path / "_meta").mkdir()
+    pq.write_table(pa.table({"ticker": ["AAA", "BBB"], "primary_industry": ["Bất động sản", None]}),
+                   str(tmp_path / "_meta" / "industry_classification.parquet"))
+    assert inv.load_industry(tmp_path) == {"AAA": "Bất động sản"}
+
+
+def test_month_gtgd_without_volume_column(inv):
+    df = pd.DataFrame({"time": [date(2024, 5, 2)], "close": [10.0]})
+    assert inv.month_gtgd(df, 2024, 5) == 0.0
+
+
 def test_main_without_prices_fails(inv, tmp_path):
     assert inv.main(["--warehouse", str(tmp_path)]) == 2

@@ -53,6 +53,8 @@ def month_gtgd(df, year: int, month: int) -> "float | None":
     if sub.empty or sub["time"].iloc[-1] < date(year, month, 1):
         return None
     tail = sub.tail(LIQ_WIN)
+    if "volume" not in tail.columns:
+        return 0.0
     v = (tail["close"] * 1000 * tail["volume"]).dropna()
     return float(v.mean()) if len(v) else 0.0
 
@@ -64,6 +66,7 @@ def load_industry(warehouse: Path) -> dict:
         t = pq.read_table(str(p), columns=["ticker", "primary_industry"]).to_pandas()
     except Exception:
         return {}
+    t = t.dropna(subset=["ticker", "primary_industry"])
     return {str(r.ticker).upper(): str(r.primary_industry) for r in t.itertuples()}
 
 
@@ -100,10 +103,11 @@ def _fetch_statement(t: str, stmt: str):
 
 def probe_statements(tickers: list[str], fetch=_fetch_statement) -> list[str]:
     """Kỳ có sẵn + TÊN DÒNG của từng BCTC năm. Mã đầu in đủ; mã sau chỉ in dòng KHÁC mã đầu
-    (để thấy công ty khác ngành đặt tên khác — vd lưu chuyển tiền trực tiếp/gián tiếp)."""
+    (để thấy công ty khác ngành đặt tên khác — vd lưu chuyển tiền trực tiếp/gián tiếp).
+    Gốc so sánh của từng BCTC là mã ĐẦU TIÊN tải được BCTC đó."""
     out: list[str] = []
-    base: dict = {}
-    for i, t in enumerate(tickers):
+    base: dict = {}          # stmt -> (mã gốc, tập tên dòng)
+    for t in tickers:
         out += ["", f"### {t}"]
         for stmt in STATEMENTS:
             try:
@@ -121,15 +125,15 @@ def probe_statements(tickers: list[str], fetch=_fetch_statement) -> list[str]:
             names = list(dict.fromkeys(str(n) for n in df["name"]))
             unit = sorted({str(u) for u in df["unit"].dropna()}) if "unit" in df.columns else []
             head = f"- `{stmt}`: {len(periods)} kỳ ({periods[0]} → {periods[-1]}), đơn vị {unit or '?'}"
-            if i == 0:
-                base[stmt] = set(names)
+            if stmt not in base:
+                base[stmt] = (t, set(names))
                 out.append(f"{head}, {len(names)} dòng:")
                 out += [f"  - {n}" for n in names]
             else:
-                extra = [n for n in names if n not in base.get(stmt, set())]
-                missing = len(base.get(stmt, set()) - set(names))
-                out.append(f"{head}, {len(names)} dòng; thiếu {missing} dòng so với {tickers[0]}; "
-                           f"dòng riêng ({len(extra)}):")
+                ref, ref_names = base[stmt]
+                extra = [n for n in names if n not in ref_names]
+                out.append(f"{head}, {len(names)} dòng; thiếu {len(ref_names - set(names))} dòng so với "
+                           f"{ref}; dòng riêng ({len(extra)}):")
                 out += [f"  - {n}" for n in extra]
     return out
 
