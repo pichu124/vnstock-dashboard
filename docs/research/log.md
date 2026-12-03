@@ -283,3 +283,69 @@ Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu
 
 Không đổi quy tắc, vũ trụ, phí, chuẩn hay ngưỡng quyết định.
 
+
+### Kết quả (chạy 🖥️ desktop 03/12/2026, commit `3a31f5e`)
+
+**KẾT LUẬN: KHÔNG ĐẠT.** Theo luật đã đăng ký: ghi kết quả và dừng T2. Không thử cửa sổ 3/7/10 năm, top 4/10, xếp theo
+Sharpe hay ngưỡng thanh khoản khác.
+
+**Dữ liệu đủ để ra kết luận:**
+- Cần BCTC năm của 370 mã, thiếu 10. Cả 10 mã đều đã ngừng giao dịch: AMD, BII, CEE, FLC, GAB, HAI, KLF, KSH, ROS,
+  VOC. Số mã còn giao dịch bị thiếu BCTC là **0**.
+- SIZE tính theo số CP hiện tại trùng 99 % tercile với SIZE tính theo vốn góp 2025 / 10.000 (lần lập 6/2026), nên
+  xấp xỉ dùng được.
+- Trung vị BM mỗi lần lập nằm trong 0,49–1,26, nghĩa là đơn vị BCTC khớp.
+- Vũ trụ mỗi lần lập: 56–235 mã.
+
+**Ngoài mẫu 07/2022 → 11/2026, 53 tháng.** Năm lập 2026 mới có 5 tháng.
+
+| Năm lập | Chiến lược | EW | VNINDEX |
+|---|---|---|---|
+| 2022 | −2,92 % | −7,96 % | −6,46 % |
+| 2023 | +4,74 % | +16,34 % | +11,17 % |
+| 2024 | +0,90 % | −2,56 % | +10,50 % |
+| 2025 | +13,58 % | +6,14 % | +35,17 % |
+| 2026 (5 tháng) | −14,03 % | −16,45 % | −11,15 % |
+| **Cộng dồn** | **+0,18 %** | **−7,48 %** | **+38,00 %** |
+
+| Giả thuyết | n | TB/tháng | SD | ρ₁ | p cuối | p × 4 |
+|---|---|---|---|---|---|---|
+| H1: chiến lược − EW > 0 | 53 | +0,19 % | 1,82 % | +0,20 | 0,2254 | **0,90** |
+| H2: chiến lược − VNINDEX > 0 | 53 | −0,47 % | 3,95 % | −0,15 | 0,8021 | **3,21** |
+
+|ρ₁| đều dưới ngưỡng 2/√53 ≈ 0,27, nên không cần lật theo khối.
+
+**Đọc thêm (mô tả, không dùng để quyết định):**
+- Chiến lược nhỉnh hơn EW (+0,19 %/tháng), nhưng chênh lệch này hoàn toàn nằm trong nhiễu (p 0,23).
+- Không quy tắc nào chứa SIZE1 được chọn (0/35). Quy tắc hay được chọn nhất là SIZE3∧BM3, có mặt 4/5 năm. Kết quả
+  này **ngược** với bài gốc: ở đó quy tắc được chọn gần như luôn chứa SIZE1 (48 lần, Bảng 2B). Khả năng cao là do vũ
+  trụ ở đây đã lọc thanh khoản ≥ 5 tỷ, còn bài gốc thì không. Đúng như ghi chú đọc bài đã dự báo: sau bộ lọc thanh
+  khoản và chuẩn EW, mức vượt chuẩn còn lại nhỏ hoặc bằng 0.
+- **VNINDEX vượt EW của vũ trụ thanh khoản tới 45 điểm % cộng dồn** trong giai đoạn này. Nhóm vốn hoá rất lớn kéo
+  chỉ số. Mọi danh mục trọng số bằng nhau đều khó qua H2 trong giai đoạn 2022–2026. Đây là sự thật đã biết **trước**
+  khi đăng ký T3, nên phải ghi lại ở đây.
+
+---
+
+## T3 — F-score trong nhóm giá trị (bước 0: kiểm kê dữ liệu, 03/12/2026)
+
+Bài gốc: W3189041952 (Ho, Nguyen, Tran & Vo 2022, IJoEM 18(10)). Ghi chú đọc ở
+`docs/research/doc-toan-van-trung-dai-han.md` mục 3. Ngoài mẫu sạch tự nhiên: các năm tài chính 2019 trở đi, tức mua
+từ 2020, sau giai đoạn 2009–2019 của bài.
+
+**Chưa đăng ký thiết kế.** Cần biết ba điều trước khi chốt:
+1. Nguồn có đủ **9 tín hiệu** Piotroski theo năm không, và từng dòng tên là gì: lợi nhuận, CFO, tổng tài sản, nợ dài
+   hạn, tài sản/nợ ngắn hạn, doanh thu, lãi gộp, phát hành cổ phiếu. VN có cổ phiếu thưởng làm tăng vốn góp mà không
+   thu tiền, nên cần tìm dòng "tiền thu từ phát hành cổ phiếu" trong lưu chuyển tiền tệ.
+2. Vũ trụ mã **phi tài chính** (bỏ ngân hàng, bảo hiểm, chứng khoán như bài) ở cuối tháng 4 và tháng 5 mỗi năm, dưới
+   các ngưỡng thanh khoản 0,5 / 1 / 2 / 5 tỷ. Bài không lọc thanh khoản. T2 cho thấy lọc ≥ 5 tỷ làm mất hẳn nhóm mã
+   nhỏ, mà bài nói chiều mua chỉ có ý nghĩa ở mã nhỏ. Vì vậy phải biết mỗi ngưỡng còn bao nhiêu mã.
+3. Lập danh mục cuối tháng 4 (trễ 4 tháng như bài) hay cuối tháng 5 (an toàn hơn vì kho không có ngày công bố BCTC):
+   đếm độ phủ ở cả hai mốc.
+
+Script `scripts/research_fscore_inventory.py` chỉ **đếm** và in **tên dòng** BCTC. Script không tính F-score hay lợi
+suất nào. `n_trials` không đổi.
+
+Biết trước khi đăng ký, phải ghi lại: kết quả T2 cho thấy giai đoạn 2022–2026 VNINDEX vượt EW của vũ trụ thanh khoản
+45 điểm %. Chuẩn VNINDEX của T3 sẽ lấy theo bài (lợi suất điều chỉnh theo VN-Index), **không** chọn lại chuẩn dựa trên
+điều đã thấy ở T2.
