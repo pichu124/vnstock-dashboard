@@ -1,0 +1,104 @@
+# Nhật ký nghiên cứu: đăng ký trước, rồi mới chạy
+
+Mỗi kiểm định được ghi ở đây **trước khi** chạy trên dữ liệu thật. Sau khi xem kết quả thì không sửa phần
+"Đăng ký" nữa, chỉ thêm phần "Kết quả" bên dưới. Kết quả âm cũng ghi. Muốn thử biến thể mới thì mở mục
+mới và cộng thêm vào `n_trials`.
+
+Nguồn tài liệu: `docs/research/TONG-QUAN-TAI-LIEU-2026-12.md` (§2 năm bài học, §6 cách kiểm).
+
+**Sổ đếm phép thử dùng để quyết định (cộng dồn toàn nhật ký): `n_trials = 2`** (T1-H1, T1-H2).
+
+---
+
+## T1 — Hiệu ứng trước Tết (đăng ký 03/12/2026, chưa chạy trên dữ liệu thật)
+
+Bài gốc: W4413220898 (Truong, Friday, Nguyen; JRFM 18(8):448, 2025). Mẫu bài: VN30, 06/02/2012 → 31/12/2024,
+khoảng 12 kỳ Tết. Ghi chú đọc toàn văn: `docs/research/doc-toan-van-ngan-han.md` mục 1.
+
+Script: `scripts/research_pre_tet.py`. Test trên dữ liệu giả: `tests/test_research_pre_tet.py`.
+
+### Quy tắc (đóng băng, lấy nguyên từ bài, không tối ưu)
+
+- **T−1** = phiên giao dịch cuối cùng có ngày **trước** mùng 1 Tết (âm lịch Việt Nam; bảng ngày cứng trong script).
+- **Mua** đóng cửa phiên **T−6**, **bán** đóng cửa phiên **T−1** ⇒ ăn lợi suất 5 phiên T−5…T−1 (đúng PRE5 của bài).
+- Chỉ chiều mua. Ngoài 5 phiên đó cầm tiền mặt (lãi 0, không cộng lãi tiền gửi).
+- Công cụ: chỉ số giá (không gồm cổ tức; 5 phiên nên bỏ qua được). Thực thi thật sẽ qua ETF VN30.
+- **Phí khứ hồi 0,4 %** (trừ thẳng 0,004 vào lợi suất thường của mỗi lần).
+
+### Mẫu
+
+| Mẫu | Chuỗi | Kỳ Tết | Vai trò |
+|---|---|---|---|
+| **S2 — ngoài mẫu, trước bài** | VNINDEX | 2001 → 2011 (≈ 11 kỳ) | **Dùng để quyết định** (H1, H2) |
+| S1 — tái lập trong mẫu | VN30 | 2013 → 2024 (12 kỳ; Tết 2012 rơi trước ngày đầu mẫu bài) | Chỉ mô tả + kiểm nghi vấn log10 |
+| S3 — ngoài mẫu, sau bài | VN30 và VNINDEX | 2025, 2026 | Chỉ mô tả (2 kỳ, không đủ để kiểm định) |
+| S4 — paper | VN30 + E1VFVN30 | 2027 (mùng 1 = 06/02/2027) | Ghi giá vào nhật ký này theo đúng quy tắc trên |
+
+HOSE những năm 2000–2002 chưa giao dịch mọi ngày (vài phiên mỗi tuần), nên 5 phiên ở S2 đầu mẫu kéo dài hơn một
+tuần lịch. **Không loại** các kỳ này; báo cáo in độ dài lịch của từng lần nắm giữ để người đọc tự thấy.
+
+Một kỳ bị **bỏ** (có ghi lý do trong báo cáo) chỉ khi:
+- thiếu dữ liệu, không đủ 6 phiên tính đến T−1;
+- phiên T−1 cách mùng 1 hơn 10 ngày lịch (thiếu dữ liệu quanh Tết);
+- không thấy kỳ nghỉ, tức phiên sau T−1 cách T−1 dưới 3 ngày lịch.
+
+### Thước đo của mỗi kỳ
+
+- `R` = đóng cửa T−1 / đóng cửa T−6 − 1 (lợi suất thường, trước phí).
+- `X` (vượt mức trôi): `X = ln(1 + R) − 5·μ`. Trong đó μ là trung bình lợi suất log **ngày** của chính chuỗi đó, tính
+  trên cùng giai đoạn mẫu, bỏ mọi phiên nằm trong cửa sổ [T−5, T+5] của bất kỳ kỳ Tết nào. Đây là chuẩn "cầm chỉ số
+  một tuần bình thường".
+- `N` (ròng): `N = R − 0,004`. Đây là chuẩn "cầm tiền mặt".
+
+Chuẩn trọng số bằng nhau (§6.6 của tổng quan) không áp dụng ở T1, vì T1 là định thời điểm trên chỉ số, không phải
+chọn mã.
+
+### Giả thuyết dùng để quyết định (một phía, chỉ trên S2)
+
+- **H1** (có dị thường): trung bình `X` > 0.
+- **H2** (giao dịch được sau phí): trung bình `N` > 0.
+
+### Kiểm định
+
+- **Sign-flip** trên dãy theo kỳ (mỗi Tết một số, không dùng dãy ngày, để tránh t-stat bị thổi lên do tương quan
+  trong cùng một kỳ):
+  - n ≤ 16: liệt kê đủ 2ⁿ cách lật dấu (chính xác);
+  - n > 16: lật ngẫu nhiên 20.000 lần, hạt giống cố định.
+- **Tự tương quan:** báo ρ₁ của dãy theo kỳ. Nếu |ρ₁| > 2/√n thì chạy thêm sign-flip theo khối 2 kỳ liền nhau và lấy
+  p lớn hơn.
+- **Placebo ngày ngẫu nhiên** (chỉ cho H1): rút 20.000 bộ, mỗi bộ n "Tết giả", tức n phiên kết thúc ngẫu nhiên, có lặp,
+  trong các phiên cách mọi kỳ Tết thật hơn 10 phiên. Mỗi bộ tính trung bình `X`. Khi đó
+  `p = (1 + số bộ ≥ thực) / (1 + 20.000)`.
+- **p cuối của H1** = max(p sign-flip, p khối nếu có, p placebo). **p cuối của H2** = max(p sign-flip, p khối nếu có).
+
+### Luật quyết định
+
+- **ĐẠT** khi p cuối của H1 × `n_trials` < 0,1 **và** p cuối của H2 × `n_trials` < 0,1, với `n_trials` = 2. Nghĩa là
+  cả hai p < 0,05.
+- **KHÔNG ĐẠT** thì ghi kết quả, dừng T1 và không chỉnh cửa sổ (không thử PRE2, PRE3…). Paper Tết 2027 vẫn ghi nhật ký
+  vì không tốn gì.
+- ĐẠT cũng **không** có nghĩa là dùng tiền thật ngay. Cần thêm S3 (2025, 2026) cùng dấu và paper 2027 dương, rồi
+  user mới quyết.
+
+### Tái lập S1, kiểm nghi vấn log10 (không dùng để quyết định)
+
+Tính trên VN30, 06/02/2012 → 31/12/2024. Với lợi suất ngày theo cả ln lẫn log10, tính SD, min, max, cùng trung bình
+lợi suất ngày ở các phiên PRE2 và PRE5. So với Bảng 1 của bài:
+- SD 0,0052; min −0,0302; max 0,0225;
+- PRE2 0,0031; PRE5 0,0023.
+
+Đơn vị nào cho SD lệch ≤ 15 % so với 0,0052 thì kết luận đó là đơn vị bài đã dùng. Nếu là log10 thì mọi con số "%"
+của bài phải nhân khoảng 2,303.
+
+### Dữ liệu
+
+- Kho chỉ có VNINDEX từ 02/01/2024 (updater không tải ngược). Script lấy phần cũ từ nguồn qua
+  `vnstock_updater._fetch_prices`, nguồn do `VNSTOCK_SOURCE` quyết, và **chỉ giữ trong bộ nhớ, không ghi kho**.
+  Phần chồng với kho được đối chiếu và báo trung vị lệch.
+- Nguồn không có đủ năm cũ thì được thay bằng CSV ngoài (ví dụ investing.com) qua `--csv MÃ=đường_dẫn`, quy tắc
+  giữ nguyên. Báo cáo phải ghi rõ nguồn của từng chuỗi. Nếu không có cả hai, H1/H2 ghi "không đủ dữ liệu",
+  **không** thay mẫu khác.
+
+### Kết quả
+
+*(chưa chạy)*
