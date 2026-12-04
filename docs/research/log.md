@@ -485,3 +485,57 @@ Sửa trước khi chạy (03/12/2026, sau review code, chưa ai xem dữ liệu
 - Lỗi lấy VNINDEX hoặc kho không có giá thì thoát mã 2, kèm thông báo.
 
 Không đổi quy tắc, vũ trụ, phí, chuẩn hay ngưỡng quyết định.
+
+### Kết quả (chạy 🖥️ desktop 04/12/2026, commit `253a0ec`)
+
+**KẾT LUẬN: KHÔNG ĐẠT.** Theo luật đã đăng ký: ghi kết quả và dừng T3. Không thử ngưỡng F khác, ngưỡng BM khác, trễ 4
+tháng, ngưỡng thanh khoản khác hay giữ 6/24 tháng.
+
+**Dữ liệu đủ để ra kết luận:**
+- Cần BCTC năm của 493 mã, thiếu 18. Trong đó 16 mã đã ngừng giao dịch, bị loại. 2 mã còn giao dịch (HHV, IDJ) lỗi
+  mạng, tức 0,4 % số mã còn giao dịch, dưới cửa 5 %.
+- Không mã nào có BCTC không khớp dòng. Mỗi lần lập chỉ 0–7 mã không tính được F và 0–4 mã thiếu vốn CSH, nên tên dòng
+  của nguồn không đổi.
+- Trung vị BM 0,55–1,33. Vũ trụ 225–303 mã mỗi lần lập ngoài mẫu. High-F có 6–24 mã.
+
+**Ngoài mẫu 06/2021 → 11/2026, 66 tháng.** Năm lập 2026 mới có 6 tháng.
+
+| Năm lập | High-F | Toàn giá trị | Low-F | VNINDEX | Trung vị mã High-F − VNINDEX |
+|---|---|---|---|---|---|
+| 2021 | +31,66 % | +50,79 % | — | −2,66 % | +29,50 % |
+| 2022 | −27,71 % | −23,05 % | −14,80 % | −16,83 % | −15,19 % |
+| 2023 | +2,49 % | +4,91 % | −4,72 % | +17,35 % | −24,08 % |
+| 2024 | −21,71 % | −11,43 % | +6,31 % | +5,62 % | −34,12 % |
+| 2025 | −0,48 % | −6,26 % | +13,02 % | +39,84 % | −39,62 % |
+| 2026 (6 tháng) | −18,62 % | −21,45 % | — | −11,31 % | — |
+| **Cộng dồn** | **−38,15 %** | **−20,62 %** | −2,46 % | **+24,44 %** | |
+
+| Giả thuyết | n | TB/tháng | SD | ρ₁ | p cuối | p × 6 |
+|---|---|---|---|---|---|---|
+| H1: High-F − toàn giá trị > 0 | 66 | −0,35 % | 3,15 % | −0,23 | 0,8130 | **4,88** |
+| H2: High-F − VNINDEX > 0 | 66 | −0,74 % | 7,15 % | +0,10 | 0,8008 | **4,80** |
+
+|ρ₁| đều dưới ngưỡng 2/√66 ≈ 0,25, nên không cần lật theo khối.
+
+**Đọc thêm (mô tả, không dùng để quyết định):**
+- Ngoài mẫu, kết quả **ngược chiều** với bài. High-F thua toàn nhóm giá trị 4/5 năm trọn, và cộng dồn thua 17,5 điểm %.
+  Trung vị lợi suất từng mã High-F trừ VNINDEX âm ở 4/5 năm trọn.
+- Giai đoạn mô tả, lập 2017–2020, thì **cùng chiều** với bài: High-F +175 % so với toàn nhóm giá trị +72 %. Nhưng giai
+  đoạn này thiên lệch người sống sót, có ít mã (6–15 mã High-F), và năm lập 2020 (+169 %) kéo gần hết.
+- Ngoài mẫu, toàn nhóm giá trị (EW) thua VNINDEX 45 điểm %. Mức chênh này gần bằng mức chênh EW − VNINDEX ở T2.
+
+---
+
+## Tổng kết đợt 1 (04/12/2026): T1, T2, T3 đều KHÔNG ĐẠT
+
+| | Ý tưởng | Câu hỏi quyết định | Kết quả |
+|---|---|---|---|
+| T1 | Trước Tết 5 phiên | VNINDEX Tết 2001–2011 | Cùng chiều với bài nhưng yếu, p × 2 ≈ 0,15 |
+| T2 | Walk-forward chọn 7/66 quy tắc | Ngoài mẫu 07/2022 → 11/2026 | Hơn EW không đáng kể (p × 4 = 0,90), thua VNINDEX |
+| T3 | F-score ≥ 7 trong nhóm giá trị | Ngoài mẫu 06/2021 → 11/2026 | Ngược chiều với bài |
+
+- Không ý tưởng nào trong ba ý tưởng "đáng kiểm lại" (TONG-QUAN §2) sống sót qua dữ liệu sau giai đoạn của bài và qua
+  phí. `n_trials` hiện là 6. Ý tưởng mới phải mở mục mới và cộng tiếp.
+- Bài học chung: giai đoạn 2021–2026, **VNINDEX vượt rổ trọng số bằng nhau của các mã thanh khoản khoảng 45 điểm %**
+  (cả T2 lẫn T3). Mọi chiến lược chọn mã trọng số bằng nhau đều phải vượt được khoảng cách này trước khi nói đến alpha.
+- Việc còn lại của T1: ghi paper Tết 2027 vào nhật ký. Không dùng làm tín hiệu bỏ tiền.
