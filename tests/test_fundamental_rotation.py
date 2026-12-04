@@ -332,8 +332,10 @@ def test_outage_with_workers_cancels_the_rest_of_the_queue(fu, monkeypatch):
     monkeypatch.setattr(fu, "_fetch_ratios", _silent_after(fu, 20))
     tickers = [f"T{i:03d}" for i in range(400)]
     # delay>0: nguồn giả trả lời tức thì thì cả 400 việc xong trước khi luồng chính kịp đọc
-    # 60 kết quả — không phân biệt được hàng đợi có bị huỷ hay không.
-    fu.update(tickers=tickers, force=True, delay=0.01, workers=4, batch_save=10)
+    # 60 kết quả — không phân biệt được hàng đợi có bị huỷ hay không. 0,1 s (không phải 0,01):
+    # runner CI chậm ghi parquet theo lô ⇒ luồng chính trễ, 4 luồng × 100 mã/s đã kịp hỏi 216/400
+    # (CI 04/12). 0,1 s ⇒ không huỷ thì ~10 s cho 400 mã, huỷ thì dừng ~60 mã: chịu được vài giây trễ.
+    fu.update(tickers=tickers, force=True, delay=0.1, workers=4, batch_save=10)
     asked = {t for t in fu.seen if t in tickers}
     assert len(asked) < 200, f"hàng đợi không bị huỷ: đã hỏi {len(asked)}/400"
     assert set(_ledger(fu)) <= set(tickers[:24])
