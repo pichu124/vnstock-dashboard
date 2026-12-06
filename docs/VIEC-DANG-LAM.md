@@ -26,7 +26,7 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 
 # 🔴 CÒN PHẢI LÀM
 
-## 🗓️ Task chạy bù cơ bản sáng CN (01/12, PR riêng) — phải ĐĂNG KÝ LẠI task ở desktop
+## 🗓️ Task chạy bù cơ bản sáng CN (01/12, PR riêng) — ✅ XONG 06/12 (C1–C4)
 
 **Vì sao:** lượt T7 28/11 bắt đầu 21:31, nguồn ngừng lúc 00:03 (`SourceError/VNSTOCK_SOURCE_UNAVAILABLE` ×170) ⇒ 704 mã
 có số rồi tự dừng (`fundamentals exit 3`); 21/11 cũng câm từ ~nửa đêm; ban ngày 14/11 không sao ⇒ nghi nguồn ngừng quanh
@@ -39,6 +39,11 @@ có số rồi tự dừng (`fundamentals exit 3`); 21/11 cũng câm từ ~nửa
 | C2 | Đăng ký lại task (thêm task thứ 4) | 🖥️ DESKTOP | sau C1, PowerShell **Run as Administrator** | `cd C:\vnstock` → `.\scripts\setup_scheduled_tasks.ps1 -PythonExe "C:\Users\admin\.venv_6x\Scripts\python.exe" -NoNewsAlert` — THIẾU `-NoNewsAlert` là đăng ký lại tin mỗi giờ ở desktop (gửi trùng với laptop) |
 | C3 | Kiểm đăng ký | 🖥️ DESKTOP | sau C2 | `Get-ScheduledTask -TaskName 'VnStock *' \| ForEach-Object { $_.TaskName; $_.Actions.Execute }` ⇒ đúng 3 task (Daily, Weekend, Fundamentals Catchup), đều `.venv_6x` |
 | C4 | Soi lượt CN đầu tiên | 🖥️ DESKTOP | sau 13:00 CN 06/12 | `Get-ScheduledTaskInfo -TaskName 'VnStock Fundamentals Catchup' \| Select-Object LastRunTime, LastTaskResult` (0 = xong HOẶC bỏ qua — tìm `⏭ lượt khác đang chạy` / `không phải T7/CN` trong `run_daily.log` · 3 = nguồn câm · 267014 = trần 240′, tuần sau tự đi tiếp) |
+
+✅ C1–C3 xong 03/12 (🖥️): merge PR #52 (`c877652`), đăng ký lại với `-NoNewsAlert` ⇒ đúng 3 task, đều `.venv_6x`.
+✅ C4 xong 06/12 (🖥️ `PiChu`): `LastTaskResult 0`; `fundamentals_run.json`: 09:00 → 11:32 (2h32′, dưới trần 240′), hỏi
+904/904 mã — **chạy HẾT hàng đợi, không bị cắt** · 724 có số mới · 125 giữ số cũ (nguồn rỗng) · 55 dòng giữ chỗ (chưa
+từng có số) · `errors 0` · `aborted null` · 1 lần `NetworkError` thoáng qua, không thành mã lỗi.
 
 Ghi chú: vnstock 6.0.2 / vnstock-oapi 0.1.3 có thể sửa lỗi "nguồn không khả dụng" nhưng chưa đọc được ghi chú phát hành;
 `requirements.txt` ghim 6.0.0 / 0.1.1. Nâng = việc riêng: đọc ghi chú → thử 🖥️ → `scripts/probe_price_basis.py` đối chiếu giá.
