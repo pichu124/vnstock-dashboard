@@ -52,6 +52,7 @@ PAGE_MIN, PAGE_MAX = 10, 60          # dòng/lượt gọi — 60 dòng ≈ 52 K
 CALLS_PER_SESSION = 6                # lượt gọi tool / một phiên `claude -p`
 LOOKBACK_DAYS = 7                    # luôn lấy lại ≥1 tuần — nguồn sửa số muộn thì kho theo
 TIMEOUT_S = 420
+ERR_CAP = 300                        # ký tự tối đa của một dòng lỗi trong trạng thái
 MAX_TURNS = 12
 # range của tool (ngày lịch tính lùi từ toDate) — "1d" chỉ trả 2 ngày nên không dùng.
 _RANGES = (("3m", 90), ("6m", 180), ("1y", 365), ("max_range", 730))
@@ -309,6 +310,60 @@ def ff_flag(buy, sell) -> str:
     return "ok" if has_b and has_s else ("partial" if has_b or has_s else "none")
 
 
+def _err_text(err) -> str:
+    """Trường `error` của nguồn (chuỗi hoặc object) → 'mã: thông điệp'."""
+    if isinstance(err, dict):
+        code = err.get("code") or err.get("error_code")
+        msg = err.get("message") or err.get("msg") or err.get("detail") or err.get("description")
+        parts = [str(x) for x in (code, msg) if x not in (None, "")]
+        return ": ".join(parts) if parts else json.dumps(err, ensure_ascii=False)
+    return str(err)
+
+
+def _dig_error(obj, depth: int = 0) -> "str | None":
+    """Đào mã lỗi của nguồn qua các lớp vỏ: chuỗi có JSON → `result` → `content[].text` → `error`."""
+    if depth > 6:
+        return None
+    if isinstance(obj, str):
+        i = obj.find("{")
+        if i < 0:
+            return None
+        try:
+            inner, _ = json.JSONDecoder().raw_decode(obj, i)
+        except ValueError:
+            return None
+        return _dig_error(inner, depth + 1)
+    if isinstance(obj, list):
+        for it in obj:
+            got = _dig_error(it, depth + 1)
+            if got:
+                return got
+        return None
+    if not isinstance(obj, dict):
+        return None
+    err = obj.get("error")
+    if err:
+        return (_dig_error(err, depth + 1) if isinstance(err, str) else None) or _err_text(err)
+    for key in ("result", "content"):
+        got = _dig_error(obj.get(key), depth + 1)
+        if got:
+            return got
+    if isinstance(obj.get("text"), str):
+        return _dig_error(obj["text"], depth + 1)
+    if str(obj.get("status") or "").lower() == "error" and obj.get("message"):
+        return str(obj["message"])
+    return None
+
+
+def tool_error_text(text) -> str:
+    """Kết quả tool MCP `is_error` → dòng lỗi đọc được. Connector bọc lỗi nguồn trong
+    'Error POSTing to endpoint: {json}', mã lỗi nằm sâu ở result.content[].text → error; cắt 160 ký
+    tự đầu thì chỉ còn vỏ (08/12 VN30F2706: '…"error":{"cod…'). Không đào được ⇒ chữ gốc, trần ERR_CAP."""
+    raw = str(text or "")
+    found = _dig_error(raw)
+    return " ".join((found or raw).split())[:ERR_CAP]
+
+
 def parse_rows(text, symbol: str) -> "tuple[list[dict], str | None]":
     """Kết quả tool → ([dòng kho], lỗi). Rỗng không lỗi = hợp đồng chưa niêm yết / ngoài khung.
     Ngày trùng (mã KRX trả hai bản) giữ bản đầu; dòng mang mã khác bị bỏ."""
@@ -317,7 +372,8 @@ def parse_rows(text, symbol: str) -> "tuple[list[dict], str | None]":
         head = " ".join(str(text or "").split())[:160]
         return [], f"không đọc được kết quả ({len(str(text or '')):,} ký tự): {head}"
     if str(data.get("status") or "ok").lower() != "ok" or data.get("error"):
-        return [], f"nguồn báo lỗi: {str(data.get('error') or data.get('message') or data.get('status'))[:160]}"
+        why = _err_text(data["error"]) if data.get("error") else (data.get("message") or data.get("status"))
+        return [], f"nguồn báo lỗi: {' '.join(str(why).split())[:ERR_CAP]}"
     stocks = (data.get("data") or {}).get("stocks") if isinstance(data.get("data"), dict) else None
     contract = symbol_contract(symbol)
     rows, seen = [], set()
@@ -352,13 +408,24 @@ def rows_from_exchanges(plan: "list[dict]", exchanges: "list[dict]") -> "tuple[l
             errors.setdefault(c, "model không gọi tool này")
             continue
         if e.get("is_error"):
-            errors.setdefault(c, " ".join(str(e["text"]).split())[:160])
+            errors.setdefault(c, tool_error_text(e["text"]))
             continue
         r, err = parse_rows(e["text"], p["input"]["symbol"])
         if err:
             errors.setdefault(c, err)
         rows.extend(r)
     return rows, errors
+
+
+def retry_plan(plan: "list[dict]", rows: "list[dict]", errors: dict) -> "list[dict]":
+    """Lượt gọi lại MỘT lần cho hợp đồng lỗi (08/12: VN30F2706 lỗi tạm, gọi tay y hệt thì qua).
+    Chỉ khi kênh còn sống (lượt đầu có ≥1 kết quả đọc được) và phần lỗi vừa MỘT phiên `claude -p`
+    — kênh chết hẳn hay lỗi hàng loạt thì gọi lại chỉ tốn thêm một phiên timeout."""
+    if not errors:
+        return []
+    alive = bool(rows) or any(p["contract"] not in errors for p in plan)
+    redo = [p for p in plan if p["contract"] in errors]
+    return redo if alive and len(redo) <= CALLS_PER_SESSION else []
 
 
 def _collect(plan: "list[dict]", timeout_s: int, collect=None) -> "tuple[list, str | None, dict]":
@@ -440,6 +507,17 @@ def refresh(now: "datetime | None" = None, *, force: bool = False, collect=None,
     if info.get("no_exe"):
         return {"status": "skipped", "reason": "máy này không có Claude Code CLI", "seeded": seeded}
     rows, errors = rows_from_exchanges(plan, exchanges)
+    retry = retry_plan(plan, rows, errors)
+    if retry:
+        ex2, err2, info2 = _collect(retry, timeout_s, collect)
+        if not info2.get("no_exe"):
+            rows2, errors2 = rows_from_exchanges(retry, ex2)
+            redo = {p["contract"] for p in retry}
+            rows = list({(r["date"], r["contract"]): r for r in rows + rows2}.values())
+            errors = {**{c: e for c, e in errors.items() if c not in redo}, **errors2}
+            err = "; ".join(x for x in (err, err2) if x) or None
+            for k in ("cost_usd", "elapsed_s"):
+                info[k] = float(info.get(k) or 0) + float(info2.get(k) or 0)
     import vnstock_assets as va
     with va.machine_lock("vnstock_futures_foreign.lock") as got:
         if not got:
@@ -454,7 +532,8 @@ def refresh(now: "datetime | None" = None, *, force: bool = False, collect=None,
         payload = {"run_at": fetched_at, "status": status, "rows": len(rows),
                    "contracts": sorted({r["contract"] for r in rows}), "errors": errors,
                    "error": err if status != "ok" else None, "expect": expect.isoformat(),
-                   "last_date": new_last, "calls": len(plan), "model": info.get("model"),
+                   "last_date": new_last, "calls": len(plan) + len(retry),
+                   "retried": sorted({p["contract"] for p in retry}), "model": info.get("model"),
                    "cost_usd": round(info.get("cost_usd") or 0, 4),
                    "elapsed_s": round(info.get("elapsed_s") or 0, 1), "seeded": seeded}
         write_status(payload, meta)

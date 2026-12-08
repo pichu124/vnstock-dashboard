@@ -106,6 +106,39 @@ def test_rows_from_exchanges_matches_plan_by_symbol_and_page():
     assert errors["VN30F2612"] == "model không gọi tool này"
 
 
+
+def _wrapped_source_error(code, message):
+    """Lỗi y dạng connector SSI trả 08/12 (VN30F2706): vỏ HTTP bọc JSON-RPC bọc JSON của nguồn."""
+    inner = json.dumps({"status": "error", "data": None, "error": {"code": code, "message": message}})
+    return "Error POSTing to endpoint: " + json.dumps({"result": {"content": [{"type": "text", "text": inner}]}})
+
+
+def test_wrapped_tool_error_keeps_the_source_code_not_the_http_shell():
+    """08/12: cắt 160 ký tự đầu chỉ còn vỏ '…"error":{"cod…' — mất đúng phần cần đọc."""
+    plan = ff.plan_refresh(date(2026, 12, 8), date(2026, 12, 5), "P__")[:1]
+    sym = plan[0]["input"]["symbol"]
+    ex = [{"name": "P__" + ff.T_DAILY, "input": {"symbol": sym, "pageIndex": 1}, "is_error": True,
+           "text": _wrapped_source_error("ERR_UPSTREAM_TIMEOUT", "upstream timed out after 30s")}]
+    _, errors = ff.rows_from_exchanges(plan, ex)
+    msg = errors[plan[0]["contract"]]
+    assert "ERR_UPSTREAM_TIMEOUT" in msg and "upstream timed out after 30s" in msg
+    assert "POSTing" not in msg
+
+
+def test_tool_error_text_falls_back_to_the_raw_text_with_a_cap():
+    assert ff.tool_error_text("MCP error -32000") == "MCP error -32000"
+    assert ff.tool_error_text("Error POSTing to endpoint: {broken") == "Error POSTing to endpoint: {broken"
+    long = "x " * 1000
+    assert 0 < len(ff.tool_error_text(long)) <= ff.ERR_CAP
+    assert ff.tool_error_text(None) == ""
+
+
+def test_parse_rows_reads_an_object_error_as_code_and_message():
+    text = json.dumps({"status": "error", "data": None,
+                       "error": {"code": "E404", "message": "symbol not found"}})
+    rows, err = ff.parse_rows(text, "41I1GA000")
+    assert rows == [] and err == "nguồn báo lỗi: E404: symbol not found"
+
 # ── Kho ─────────────────────────────────────────────────────────────────────
 
 def _r(d, c="VN30F2610", buy=10, sell=4, ff_="ok"):
@@ -181,6 +214,74 @@ def test_refresh_no_cli_kill_switch_and_stale_source(monkeypatch):
     monkeypatch.setenv("VNSTOCK_FUTURES_FOREIGN", "0")
     assert ff.refresh(collect=no_exe)["status"] == "disabled"
 
+
+
+def _flaky_collect(calls, fail: set, *, day="16/10/2026", fail_times=1):
+    """Như `_fake_collect` nhưng mã trong `fail` báo lỗi nguồn `fail_times` lần đầu."""
+    seen = {}
+
+    def collect(user, system, allowed):
+        calls.append(user)
+        ex = []
+        for line in user.splitlines()[2:]:
+            tool, _, args = line.split(" ", 1)[1].partition(" ")
+            inp = json.loads(args)
+            n = seen[inp["symbol"]] = seen.get(inp["symbol"], 0) + 1
+            if inp["symbol"] in fail and n <= fail_times:
+                ex.append({"name": tool, "input": inp, "is_error": True,
+                           "text": _wrapped_source_error("E503", "service busy")})
+            else:
+                ex.append({"name": tool, "input": inp, "is_error": False,
+                           "text": _payload([_row(day, sym=inp["symbol"], buy="100", sell="40")])})
+        return ex, None, {"model": "m", "cost_usd": 0.05, "elapsed_s": 30}
+    return collect
+
+
+def test_a_transient_contract_error_is_retried_once_and_heals(seeded):
+    """08/12: VN30F2706 lỗi tạm thời, gọi tay y hệt thì qua ⇒ gọi lại MỘT lần chỉ hợp đồng lỗi."""
+    sym = ff.krx_symbol(2027, 6)
+    calls = []
+    res = ff.refresh(datetime(2026, 10, 16, 18, 30), collect=_flaky_collect(calls, {sym}),
+                     expect=date(2026, 10, 16))
+    assert res["status"] == "ok" and res["errors"] == {} and res["retried"] == ["VN30F2706"]
+    assert len(calls) == 2 and sym in calls[1] and ff.krx_symbol(2026, 10) not in calls[1]
+    assert res["calls"] == 5 + 1 and res["rows"] == 5
+    assert res["cost_usd"] == pytest.approx(0.10)
+    assert len(ff.load().query("date == '2026-10-16'")) == 5
+
+
+def test_a_contract_still_failing_after_the_retry_keeps_its_error(seeded):
+    sym = ff.krx_symbol(2027, 6)
+    calls = []
+    res = ff.refresh(datetime(2026, 10, 16, 18, 30), collect=_flaky_collect(calls, {sym}, fail_times=9),
+                     expect=date(2026, 10, 16))
+    assert len(calls) == 2                                   # đúng MỘT lần gọi lại, không lặp
+    assert res["status"] == "partial" and res["retried"] == ["VN30F2706"]
+    assert "E503" in res["errors"]["VN30F2706"] and set(res["errors"]) == {"VN30F2706"}
+
+
+def test_no_retry_when_nothing_came_back_at_all(seeded):
+    """Kênh chết hẳn (không một lượt nào thành) ⇒ gọi lại chỉ tốn thêm một phiên timeout."""
+    calls = []
+
+    def dead(user, system, allowed):
+        calls.append(user)
+        return [], "claude CLI rc=1: timeout", {"cost_usd": 0.0}
+    res = ff.refresh(datetime(2026, 10, 16, 18, 30), collect=dead, expect=date(2026, 10, 16))
+    assert len(calls) == 1 and res["status"] == "error" and res["retried"] == []
+
+
+def test_no_retry_when_the_failures_need_more_than_one_session(seeded):
+    syms = {ff.krx_symbol(y, m) for y, m in ((2026, 10), (2026, 11), (2026, 12), (2027, 3))}
+    calls = []
+    orig = ff.CALLS_PER_SESSION
+    try:
+        ff.CALLS_PER_SESSION = 3
+        res = ff.refresh(datetime(2026, 10, 16, 18, 30), collect=_flaky_collect(calls, syms),
+                         expect=date(2026, 10, 16))
+    finally:
+        ff.CALLS_PER_SESSION = orig
+    assert len(calls) == 2 and res["retried"] == []          # 5 lượt / 3 = 2 phiên, không gọi lại
 
 def test_collect_batches_calls_per_claude_session():
     plan = ff.plan_refresh(date(2026, 10, 16), date(2026, 4, 1), "P__")
