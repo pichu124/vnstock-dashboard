@@ -479,8 +479,19 @@ class TestClearDriftContract:
         cả lượt chạy."""
         import vnstock_basis_guard as bg
         monkeypatch.setattr(bg.time, "sleep", lambda *_: None)
-        monkeypatch.setattr(bg, "load_pending",
+        monkeypatch.setattr(bg, "read_pending",
                             lambda wh: (_ for _ in ()).throw(IOError("hỏng")))
+        assert bg.clear_drift(tmp_path, "ACE") is False
+
+    def test_an_unreadable_ledger_is_not_reported_as_cleared(self, tmp_path,
+                                                             monkeypatch):
+        """Đọc hỏng ⇒ không biết mã còn trong sổ hay không. Bản cũ coi {} là
+        "vốn đã không có" ⇒ True ⇒ tool in ✅ dù sổ vẫn giữ mã."""
+        import vnstock_basis_guard as bg
+        monkeypatch.setattr(bg.time, "sleep", lambda *_: None)
+        p = bg.pending_path(tmp_path)
+        p.parent.mkdir(parents=True)
+        p.write_text("{ khong phai json", encoding="utf-8")
         assert bg.clear_drift(tmp_path, "ACE") is False
 
 

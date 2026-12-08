@@ -121,16 +121,32 @@ def pending_path(warehouse_root: Path) -> Path:
     return Path(warehouse_root) / "_meta" / "basis_drift_pending.json"
 
 
-def load_pending(warehouse_root: Path) -> dict:
-    """Sổ mã đang bị cách ly. Đọc hỏng → rỗng, KHÔNG ném (doctor gọi hàm này)."""
+def read_pending(warehouse_root: Path) -> "tuple[dict, str | None]":
+    """Sổ cách ly KÈM lý do nếu không đọc được. KHÔNG ném.
+
+    ``({}, None)`` = rỗng THẬT (chưa có file, hoặc file ``{}``). ``({}, "lý do")`` = file
+    có mà đọc/parse hỏng — tức "không biết", không phải "sạch". 07/12: `rebase
+    --from-drift-ledger` và badge doctor in "✅ sổ RỖNG" cho cả hai ca vì chỉ có
+    `load_pending` (nuốt lỗi thành {}); chỗ nào cần phân biệt thì gọi hàm này.
+    """
     try:
         p = pending_path(warehouse_root)
         if not p.exists():
-            return {}
+            return {}, None
         data = json.loads(p.read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    except json.JSONDecodeError as e:
+        return {}, f"JSON hỏng: {e}"
+    except Exception as e:                   # noqa: BLE001 — Dropbox/AV giữ file, quyền…
+        return {}, f"{type(e).__name__}: {e}"
+    if not isinstance(data, dict):
+        return {}, f"sai dạng: {type(data).__name__}, cần object"
+    return data, None
+
+
+def load_pending(warehouse_root: Path) -> dict:
+    """Sổ mã đang bị cách ly. Đọc hỏng → rỗng, KHÔNG ném. Cần biết "rỗng" hay
+    "không đọc được" (để báo ✅ hay quyết có chữa không) ⇒ `read_pending`."""
+    return read_pending(warehouse_root)[0]
 
 
 def record_drift(warehouse_root: Path, ticker: str, info: dict,
@@ -139,7 +155,13 @@ def record_drift(warehouse_root: Path, ticker: str, info: dict,
     try:
       with _WRITE_LOCK:
         p = pending_path(warehouse_root)
-        data = load_pending(warehouse_root)
+        data, err = read_pending(warehouse_root)
+        if err:
+            # Đọc hỏng mà vẫn ghi ⇒ sổ còn MỖI mã này, mọi mã đang cách ly biến mất.
+            # Bỏ lượt ghi: cửa gác vẫn chặn nối bar, đêm sau đo lại sẽ ghi.
+            _log.warning("record_drift(%s): không đọc được sổ cách ly (%s) — "
+                         "KHÔNG ghi đè", ticker.upper(), err)
+            return
         data[ticker.upper()] = {
             "detected_at": (today or date.today()).isoformat(),
             "ratio": round(float(info.get("ratio", 0.0)), 6),
@@ -184,7 +206,12 @@ def clear_drift(warehouse_root: Path, ticker: str) -> bool:
     for i in range(CLEAR_RETRIES):
         try:
           with _WRITE_LOCK:
-            data = load_pending(warehouse_root)
+            data, err = read_pending(warehouse_root)
+            if err:
+                # Không đọc được thì KHÔNG biết mã còn trong sổ hay không — trả
+                # True ở đây là nói dối "đã xoá". Ném để vòng thử lại lo (Dropbox
+                # giữ file vài trăm ms); hỏng hẳn thì chỗ gọi nhận False và báo.
+                raise OSError(f"không đọc được sổ cách ly: {err}")
             if data.pop(tk, None) is None:
                 return True                  # không có trong sổ = đúng ý muốn
             p = pending_path(warehouse_root)

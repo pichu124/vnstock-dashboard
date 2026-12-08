@@ -1676,11 +1676,18 @@ def check_basis_drift() -> dict:
     """
     name = "Lệch cơ sở — mã bị cách ly"
     try:
-        from vnstock_basis_guard import load_pending
-        pending = load_pending(_META.parent)   # tests monkeypatch _META
+        from vnstock_basis_guard import read_pending
+        pending, err = read_pending(_META.parent)   # tests monkeypatch _META
     except Exception as e:
         return _result("basis_drift", name, "error",
                        f"không đọc được sổ cách ly ({type(e).__name__}: {e})", "")
+    if err:
+        # "Không biết" KHÔNG được vẽ thành ✅ (07/12: load_pending nuốt lỗi thành {}).
+        return _result("basis_drift", name, "warn",
+                       f"không đọc được sổ cách ly ({err}) — KHÔNG biết mã nào đang "
+                       "bị chặn", "mở data_warehouse/_meta/basis_drift_pending.json: "
+                       "Dropbox/AV đang giữ file, hay có bản (conflicted copy) cạnh nó? "
+                       "File hỏng thì đổi tên đi — lượt sync kế tiếp tự ghi lại mã còn lệch")
     if not pending:
         return _result("basis_drift", name, "ok",
                        "không mã nào bị cách ly vì lệch cơ sở", "")

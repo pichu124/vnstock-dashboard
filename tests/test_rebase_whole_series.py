@@ -558,17 +558,31 @@ class TestDriftLedgerAsBatchSource:
 
     def test_it_reads_the_ledger(self, tmp_path, monkeypatch):
         import vnstock_basis_guard as bg
-        monkeypatch.setattr(bg, "load_pending",
-                            lambda wh: {"SDK": {}, "AAM": {}})
+        monkeypatch.setattr(bg, "read_pending",
+                            lambda wh: ({"SDK": {}, "AAM": {}}, None))
         assert R._drift_ledger_targets(tmp_path) == ["AAM", "SDK"]
 
     def test_an_unreadable_ledger_yields_nothing_not_a_guess(
             self, tmp_path, monkeypatch, capsys):
         import vnstock_basis_guard as bg
-        monkeypatch.setattr(bg, "load_pending",
+        monkeypatch.setattr(bg, "read_pending",
                             lambda wh: (_ for _ in ()).throw(IOError("hỏng")))
-        assert R._drift_ledger_targets(tmp_path) == []
+        assert R._drift_ledger_targets(tmp_path) is None
         assert "không đọc được sổ cách ly" in capsys.readouterr().out
+
+    def test_a_corrupt_ledger_file_is_not_reported_as_empty(
+            self, tmp_path, capsys):
+        """07/12: câu "✅ sổ RỖNG" cũng là thứ in ra khi file hỏng — người đọc
+        (và bước tự chữa trong pipeline) không phân biệt được."""
+        p = tmp_path / "_meta" / "basis_drift_pending.json"
+        p.parent.mkdir(parents=True)
+        p.write_text("{ khong phai json", encoding="utf-8")
+        rc = R.main(["--warehouse", str(tmp_path), "--from-drift-ledger",
+                     "--whole-series"])
+        out = capsys.readouterr().out
+        assert rc == 2
+        assert "RỖNG" not in out
+        assert "không đọc được sổ cách ly" in out
 
     def test_the_flag_drives_every_ticker_in_the_ledger(
             self, tmp_path, monkeypatch):

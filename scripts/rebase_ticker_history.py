@@ -767,8 +767,9 @@ def _sweep_targets(wh_root: Path) -> list:
     return list(data.get("suspect") or [])
 
 
-def _drift_ledger_targets(wh_root: Path) -> list:
-    """Danh sách mã từ SỔ CÁCH LY của cửa gác. Lỗi đọc thì trả rỗng, KHÔNG đoán.
+def _drift_ledger_targets(wh_root: Path) -> "list | None":
+    """Danh sách mã từ SỔ CÁCH LY của cửa gác. Lỗi đọc thì trả **None**, KHÔNG đoán
+    — và KHÔNG trả [] (07/12: [] in ra "✅ sổ RỖNG", y như sổ sạch thật).
 
     Vì sao phải có, bên cạnh `--from-sweep`: mã lệch ĐỒNG ĐỀU **không bao giờ**
     vào `basis_sweep_check.json:suspect` — vết quét cũng dùng `find_basis_step`,
@@ -776,12 +777,14 @@ def _drift_ledger_targets(wh_root: Path) -> list:
     gác đo MỨC ⇒ nó là nguồn DUY NHẤT liệt kê đúng lớp mã này.
     """
     try:
-        from vnstock_basis_guard import load_pending
-        return sorted((load_pending(Path(wh_root)) or {}).keys())
+        from vnstock_basis_guard import read_pending
+        data, err = read_pending(Path(wh_root))
     except Exception as e:                        # noqa: BLE001
-        print(f"[rebase] ✗ không đọc được sổ cách ly "
-              f"({type(e).__name__}: {e})")
-        return []
+        data, err = {}, f"{type(e).__name__}: {e}"
+    if err:
+        print(f"[rebase] ✗ không đọc được sổ cách ly ({err})")
+        return None
+    return sorted(data.keys())
 
 
 def _newest_backup(tk: str, wh_root: Path) -> "Path | None":
@@ -1409,6 +1412,12 @@ def main(argv: "list[str] | None" = None) -> int:
               + ("" if args.apply else " — CHẠY THỬ, chưa ghi gì"))
     if args.from_drift_ledger:
         _led = _drift_ledger_targets(wh_root)
+        if _led is None:
+            print("[rebase] ✗ KHÔNG chữa gì: không đọc được sổ nên không biết mã nào "
+                  "đang bị chặn. Dropbox/AV đang giữ `_meta/basis_drift_pending.json`? "
+                  "Chạy lại sau ít phút; vẫn hỏng thì đổi tên file đó — lượt sync kế "
+                  "tiếp tự ghi lại các mã còn lệch.")
+            return 2
         if not _led:
             print("[rebase] ✅ sổ cách ly RỖNG — không mã nào đang bị chặn.")
             return 0

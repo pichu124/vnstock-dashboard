@@ -141,6 +141,53 @@ def test_recording_never_raises_even_when_the_path_is_unwritable(tmp_path):
     bg.clear_drift(blocked, "VTP")
 
 
+
+# ── Đọc sổ CÓ phân biệt "rỗng" với "không đọc được" (08/12) ─────────────────
+# 07/12: `rebase --from-drift-ledger` in "✅ sổ cách ly RỖNG" — đúng lần đó, nhưng
+# cùng câu ấy cũng in ra khi file hỏng/bị khoá, vì `load_pending` nuốt lỗi thành {}.
+# Doctor cũng vậy. "Không biết" không được phép trông y như "sạch".
+
+def _corrupt_ledger(tmp_path):
+    p = bg.pending_path(tmp_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("{ khong phai json", encoding="utf-8")
+    return p
+
+
+def test_read_pending_separates_missing_from_unreadable(tmp_path):
+    assert bg.read_pending(tmp_path) == ({}, None)            # chưa có file = rỗng thật
+    bg.record_drift(tmp_path, "VTP", {"ratio": 1.17}, today=date(2026, 8, 17))
+    data, err = bg.read_pending(tmp_path)
+    assert err is None and "VTP" in data
+    _corrupt_ledger(tmp_path)
+    data, err = bg.read_pending(tmp_path)
+    assert data == {} and err and "JSON" in err
+
+
+def test_read_pending_rejects_a_non_dict_ledger(tmp_path):
+    p = bg.pending_path(tmp_path)
+    p.parent.mkdir(parents=True)
+    p.write_text("[1, 2]", encoding="utf-8")
+    data, err = bg.read_pending(tmp_path)
+    assert data == {} and err
+
+
+def test_recording_does_not_overwrite_a_ledger_it_could_not_read(tmp_path):
+    """Đọc hỏng ⇒ {} ⇒ ghi đè còn MỖI mã mới = mất mọi mã đang cách ly."""
+    p = _corrupt_ledger(tmp_path)
+    before = p.read_text(encoding="utf-8")
+    bg.record_drift(tmp_path, "VTP", {"ratio": 1.17}, today=date(2026, 8, 17))
+    assert p.read_text(encoding="utf-8") == before
+
+
+def test_doctor_badge_does_not_call_an_unreadable_ledger_clean(tmp_path, monkeypatch):
+    import vnstock_doctor as d
+    monkeypatch.setattr(d, "_META", tmp_path / "_meta")
+    _corrupt_ledger(tmp_path)
+    out = d.check_basis_drift()
+    assert out["status"] != "ok"
+    assert "không đọc được sổ cách ly" in out["message"]
+
 # ── Doctor badge ────────────────────────────────────────────────────────────
 
 def test_doctor_badge_is_green_when_nothing_is_quarantined(tmp_path, monkeypatch):
