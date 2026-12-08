@@ -185,6 +185,16 @@ def cmd_sync(args) -> int:
                       f"đêm sau chạy tiếp (nới: VNSTOCK_AUTOHEAL_BUDGET_S)")
         except Exception as exc:
             print(f"[sync] auto-heal skipped: {exc}", file=sys.stderr)
+    # Tự chữa SỔ CÁCH LY lệch cơ sở (08/12) — SAU updater để sổ đã gồm mã cửa gác
+    # vừa chặn đêm nay. 07/12 sổ dồn 43 mã ~3,5 tuần không ai hay (FPT thiếu 8 phiên).
+    # Tắt: VNSTOCK_BASIS_AUTOHEAL=0 · ngưỡng: VNSTOCK_BASIS_AUTOHEAL_MAX (vnstock_basis_heal).
+    try:
+        import vnstock_basis_heal as _bh
+        _timed("basis-heal", lambda: _bh.run(
+            Path(args.warehouse), run_cmd=_run, python=sys.executable,
+            force=_datetime.now().weekday() >= 5))
+    except Exception as exc:
+        print(f"[sync] basis-heal skipped: {exc}", file=sys.stderr)
     _print_sync_breakdown(_sub)
     return 1 if warned else 0
 
@@ -842,6 +852,9 @@ def cmd_test(args) -> int:
             # lệnh VĨNH VIỄN bằng "sl" giả và đầu độc kiểm định chiến lược.
             "tests/test_rec_corp_action.py",
             "tests/test_basis_guard.py",
+            # Tự chữa sổ cách ly trong sync (08/12): sai ở đây là ghi đè giá kho ban
+            # đêm không người trông, hoặc sổ lại dồn im lặng như 43 mã 07/12.
+            "tests/test_basis_heal.py",
             # Cửa `--skip-if-done`: sai ở đây là kho ĐỨNG YÊN nguyên đêm mà
             # pipeline vẫn xanh (vết 19/08, kho bị chép giữa hai máy).
             "tests/test_pipeline_status_gate.py",

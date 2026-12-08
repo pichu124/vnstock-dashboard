@@ -126,6 +126,16 @@
   `VNSTOCK_SOURCE` (hoặc nguồn dự phòng trả bar) có thể lệch cơ sở với kho cũ ⇒ mã
   vào sổ cách ly hàng loạt: đối chiếu trước bằng `probe_price_basis`. Triage in `0d` (kho có bar hôm nay) KHÔNG có nghĩa kho sạch
   (14/09: BMI/DVN/DVP/ELC `0d` mà rebase vẫn thấy vách 06–09/09).
+- `vnstock_basis_heal` — bước con `basis-heal` CUỐI `run.py sync` (08/12): sổ cách ly
+  có mã ⇒ chạy `rebase_ticker_history.py --whole-series --apply --ticker …` (công cụ
+  tự từ chối ca không an toàn, sao lưu, tự kiểm, chỉ xoá khỏi sổ khi sạch) ⇒ mã rời sổ
+  được `vnstock_updater.py --tickers …` nối bar ngay ⇒ MỘT tin Telegram (mã chữa + hệ
+  số; mã MỚI bị từ chối — mã bị từ chối lại không réo mỗi đêm). Sổ đọc hỏng hoặc >
+  `VNSTOCK_BASIS_AUTOHEAL_MAX` (30) mã ⇒ KHÔNG đụng (hàng loạt = nghi nguồn đổi cơ sở,
+  soi `probe_price_basis` trước). Trạng thái `_meta/basis_autoheal.json`. Vì sao: 07/12
+  sổ dồn 43 mã ~3,5 tuần không ai hay — DNSE điều chỉnh lùi sau MỖI sự kiện quyền.
+  Đọc sổ có phân biệt rỗng/hỏng: `vnstock_basis_guard.read_pending` (`load_pending`
+  nuốt lỗi thành {} — chỉ dùng khi "không biết" được phép coi như rỗng).
 - Pipeline data: `vnstock_updater` (sync giá) → `vnstock_rollup` (1m→daily)
   → `vnstock_warehouse` (Parquet) → `vnstock_runner`/`vnstock_screener`
   (screener + market_overview.json) → brief.
