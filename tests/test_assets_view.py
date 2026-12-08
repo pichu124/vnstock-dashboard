@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib
 import sys
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 import pytest
@@ -133,6 +134,101 @@ def test_usd_band_and_spread():
     assert last["ceiling"] == pytest.approx(last["central"] * 1.05) and last["sbv_sell"] == 26860.0
     sp = av.spread_series()
     assert sp.iloc[-1] == pytest.approx(105.0 - 92.0)
+
+
+def test_spread_series_uses_no_deprecated_pandas_join_keywords():
+    """pandas 3 cảnh báo `join(lsuffix=…, rsuffix=…)` sẽ bị gỡ ở pandas 4 (08/12, test 🖥️): khi
+    nâng pandas thì chênh Brent−WTI của tab Đa tài sản nổ. Đổi tên cột trước khi join chạy
+    được mọi bản pandas (≥ 2.0 theo requirements, chưa có `suffixes` ở join)."""
+    import warnings
+    _seed()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DeprecationWarning)
+        warnings.simplefilter("error", FutureWarning)
+        sp = av.spread_series()
+    assert sp.name == "BRENT−WTI" and sp.iloc[-1] == pytest.approx(105.0 - 92.0)
+
+
+_SCAN_SKIP = {"data_warehouse", "node_modules", "__pycache__", "site-packages", "venv",
+              "vnstock-agent-guide-main", "vnstock-migration", "artifacts"}
+
+
+def _repo_py_files(root: Path) -> "list[Path]":
+    """File .py CỦA repo: git (tracked + untracked chưa bị ignore) — worktree agent cũ ở
+    `.claude/worktrees/` (bị ignore, còn code TRƯỚC bản sửa) không lọt vào. Không có git ⇒ đi
+    cây thư mục, bỏ thư mục chấm (.claude/.venv/.git) và kho (Junction sang Dropbox trên 🖥️)."""
+    import os
+    import subprocess
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others",
+                              "--exclude-standard", "--", "*.py"], cwd=root,
+                             capture_output=True, timeout=60, check=True).stdout
+        files = [root / rel for rel in out.decode("utf-8").split("\0") if rel]
+        if files:
+            return files
+    except (OSError, subprocess.SubprocessError, UnicodeDecodeError):
+        pass
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in _SCAN_SKIP]
+        files += [Path(dirpath) / n for n in filenames if n.endswith(".py")]
+    return files
+
+
+def _lsuffix_calls(root: Path) -> "list[str]":
+    import ast
+    hits = []
+    for f in _repo_py_files(root):
+        try:
+            tree = ast.parse(f.read_text(encoding="utf-8-sig"))     # BOM từ PowerShell 5
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        hits += [f"{f.relative_to(root)}:{n.lineno}" for n in ast.walk(tree)
+                 if isinstance(n, ast.Call)
+                 and any(k.arg in ("lsuffix", "rsuffix") for k in n.keywords)]
+    return hits
+
+
+def test_no_code_passes_lsuffix_or_rsuffix():
+    """Lưới không phụ thuộc bản pandas: 3.0.5 (cloud) chưa cảnh báo, bản trên 🖥️ đã cảnh báo ⇒
+    test runtime ở trên mù ở máy có pandas cũ. Quét AST mọi file .py của repo."""
+    hits = _lsuffix_calls(Path(__file__).resolve().parents[1])
+    assert hits == [], f"join(lsuffix/rsuffix) sẽ bị gỡ ở pandas 4 — đổi tên cột trước: {hits}"
+
+
+_OLD = 'a.join(b, lsuffix="_a", rsuffix="_b")\n'
+
+
+def _tree(root: Path) -> None:
+    (root / "ok.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "bom.py").write_text("\ufeff" + _OLD, encoding="utf-8")
+    for d in (".claude/worktrees/agent-abc", "data_warehouse/_meta", ".venv/lib"):
+        (root / d).mkdir(parents=True)
+        (root / d / "old.py").write_text(_OLD, encoding="utf-8")
+
+
+def test_scan_skips_agent_worktrees_without_git(tmp_path, monkeypatch):
+    """Review 08/12: worktree agent cũ trong `.claude/worktrees/` còn code trước bản sửa ⇒ quét
+    nó là ĐỎ OAN, chặn merge và stop-gate. File có BOM vẫn phải bị bắt."""
+    import subprocess
+
+    def _no_git(*a, **k):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", _no_git)
+    _tree(tmp_path)
+    assert _lsuffix_calls(tmp_path) == ["bom.py:1"]
+
+
+def test_scan_uses_git_and_honours_gitignore(tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("không có git")
+    _tree(tmp_path)
+    (tmp_path / ".gitignore").write_text(".claude/\ndata_warehouse/\n.venv/\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert sorted(_lsuffix_calls(tmp_path)) == ["bom.py:1"]
 
 
 def test_fmt_value():

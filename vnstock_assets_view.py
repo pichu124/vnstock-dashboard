@@ -166,7 +166,9 @@ def spread_series(a: str = "BRENT", b: str = "WTI", *, start: "str | None" = Non
                   base=None) -> pd.Series:
     """a − b trên ngày chung (USD/thùng)."""
     fa, fb = frame(a, start=start, base=base), frame(b, start=start, base=base)
-    j = fa[["close"]].join(fb[["close"]], lsuffix="_a", rsuffix="_b", how="inner").dropna()
+    # Đổi tên trước khi join: `lsuffix/rsuffix` bị gỡ ở pandas 4, `suffixes` chưa có ở pandas 2.
+    j = (fa[["close"]].rename(columns={"close": "close_a"})
+         .join(fb[["close"]].rename(columns={"close": "close_b"}), how="inner").dropna())
     return (j["close_a"] - j["close_b"]).rename(f"{a}−{b}")
 
 
