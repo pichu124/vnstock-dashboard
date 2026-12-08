@@ -125,6 +125,18 @@ def test_wrapped_tool_error_keeps_the_source_code_not_the_http_shell():
     assert "POSTing" not in msg
 
 
+
+def test_real_ssi_rate_limit_error_in_its_sse_shell_is_read():
+    """Chuỗi THẬT connector SSI trả 08/12 (phiên cloud, gọi 5 mã liền): vỏ SSE 'event: message /
+    data: {jsonrpc…}' — nghi chính là lỗi của VN30F2706 cùng ngày (6 lượt gọi dồn một phiên)."""
+    inner = ('{"status":"error","data":null,"error":{"code":"RATE_LIMITED","message":"Rate limit '
+             'exceeded","retryAfterSeconds":1},"meta":{"asOfUtc":"2026-12-08T14:40:09.0771000\\u002B00:00",'
+             '"nextCursor":null}}')
+    text = ("Error POSTing to endpoint: event: message\ndata: "
+            + json.dumps({"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": inner}],
+                                                                "isError": True}}))
+    assert ff.tool_error_text(text) == "RATE_LIMITED: Rate limit exceeded"
+
 def test_tool_error_text_falls_back_to_the_raw_text_with_a_cap():
     assert ff.tool_error_text("MCP error -32000") == "MCP error -32000"
     assert ff.tool_error_text("Error POSTing to endpoint: {broken") == "Error POSTing to endpoint: {broken"

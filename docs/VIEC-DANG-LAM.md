@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 13/11/2026 — **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 08/12/2026 — **mục đầu "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -25,6 +25,36 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 ---
 
 # 🔴 CÒN PHẢI LÀM
+
+## 🩹 07–08/12: sổ cách ly dồn 43 mã + bước tự chữa mới (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+
+**Chuyện gì (đã chữa tay 07–08/12, 🖥️):** đăng nhập Claude CLI hết hạn ⇒ đăng nhập lại (`brief_pack --check` ok).
+Sổ cách ly lệch cơ sở dồn **43 mã ~3,5 tuần** không ai hay (FPT thiếu 8 phiên): `rebase_ticker_history.py
+--from-drift-ledger --whole-series --apply` rồi `vnstock_updater.py --tickers …` (43 mã, 0 lỗi) ⇒ doctor 08/12 basis ✅ ·
+GTGD ✅. Phái sinh khối ngoại đứng từ 27/11 ⇒ `futures-foreign --force` (08/12 còn VN30F2706 lỗi tạm thời).
+
+**Code trên nhánh (qua test, chờ merge):**
+1. Sổ cách ly đọc hỏng KHÔNG còn báo "✅ sổ cách ly RỖNG": rebase trả rc 2, doctor ⚠️ "không đọc được sổ".
+2. Bước con **`basis-heal`** của `sync` (sau updater): sổ ≤ 30 mã ⇒ tự chữa `--whole-series` + nối bar + Telegram
+   "🩹 Tự chữa lệch cơ sở…"; > 30 mã ⇒ KHÔNG đụng, chỉ réo (nghi nguồn đổi cơ sở hàng loạt — đối chiếu
+   `scripts/probe_price_basis.py`). Tắt: `VNSTOCK_BASIS_AUTOHEAL=0` hoặc `run.py sync --no-auto-heal`.
+3. `futures-foreign`: giữ MÃ lỗi nguồn (vd `RATE_LIMITED: Rate limit exceeded` — 08/12 SSI trả đúng lỗi này khi gọi
+   dồn, nghi là nguyên nhân VN30F2706) + gọi lại hợp đồng lỗi MỘT lần; trạng thái thêm trường `retried`.
+4. Sửa rò: test cũ của `cmd_sync` từng chạy bước mới với kho THẬT (ghi `_meta/basis_autoheal.json`).
+
+| # | Việc | Máy | Khi nào | Lệnh |
+|---|---|---|---|---|
+| B1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | ngoài giờ pipeline (trước 18:00 hoặc sau `⏱ TỔNG`) | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` (badge đỏ = dừng, dán lỗi) |
+| B2 | Soi đêm đầu có bước mới | 🖥️ DESKTOP | sáng hôm sau B1 | `Select-String -Path run_daily.log -Pattern 'basis-heal' -Encoding UTF8 \| Select-Object -Last 4` ⇒ sổ rỗng chỉ có dòng `[sync] ⏱ basis-heal: 0.0s`; có mã thì thêm `[basis-heal] chữa N/M mã` + tin Telegram 🩹 |
+| B3 | Op.CF brief_watch: lấy số trong sổ | ○ một lần (kho) | lúc nào cũng được | `python -c "import json; d=json.load(open('data_warehouse/_meta/brief_watch.json', encoding='utf-8')); last={e['ticker']: e for e in d.get('events', []) if e.get('kind')=='ocf_scale'}; [print(t, last[t].get('ocf_ty'), last[t].get('mcap_ty'), last[t].get('ratio')) for t in ('PAN','HSG','CDC','HHS','PSD') if t in last]"` |
+| B4 | Op.CF: nguồn trả kỳ nào | ○ máy nào cũng được (chỉ đọc) | sau B3 | `$env:PYTHONIOENCODING = "utf-8"` rồi `python vnstock_fundamental_updater.py --diag HSG \| Select-Object -Last 30` — lặp với `PAN` |
+
+**Đối chiếu SSI 08/12 cho B3–B4 (Claude, chỉ đọc):** HHS năm 2025 đã kiểm toán +1.988 tỷ / vốn hoá 3.637 = 0,55× ⇒ SỐ
+THẬT nếu sổ ghi ≈ 1.988 (khi đó `python vnstock_brief_watch.py --verify HHS --note "BCTC 2025 kiểm toán, SSI"`).
+**HSG: SSI năm TC 2025 +2.722 tỷ / 8.016 = 0,34× — DƯỚI ngưỡng 0,5 mà vẫn bị ghi ⇒ số trong kho KHÁC số SSI, nghi cộng
+trùng kỳ (quý + lũy kế 6/9 tháng hoặc năm + quý) — ĐỪNG verify.** PAN: SSI không có dòng năm 2025, 9T/2025 +5.577 tỷ /
+3.873; 2.847× nghĩa là sổ ghi ≈ 11.000 tỷ ⇒ chờ B4. CDC (9T −637 / 2.227) và PSD (9T −204 / 871) có thể là số thật cả
+năm — chờ số trong sổ. Dán kết quả B3 + B4 cho Claude để chốt vá hay verify.
 
 ## 🗓️ Task chạy bù cơ bản sáng CN (01/12, PR riêng) — ✅ XONG 06/12 (C1–C4)
 
