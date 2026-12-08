@@ -195,6 +195,22 @@ def test_cmd_sync_runs_the_heal_after_the_updater(tmp_path, monkeypatch):
                         {"action": "empty"})
     from types import SimpleNamespace
     rc = runpy.cmd_sync(SimpleNamespace(warehouse=str(tmp_path), no_fix_units=True,
-                                        no_auto_heal=True))
+                                        no_auto_heal=False))
     assert rc == 0
     assert order == ["vnstock_updater.py", "vnstock_rollup.py", "basis-heal"]
+
+
+def test_no_auto_heal_flag_also_skips_the_basis_heal(tmp_path, monkeypatch):
+    """`run.py sync --no-auto-heal` tắt MỌI bước tự chữa. Vết 08/12: test cũ của cmd_sync truyền cờ
+    này với warehouse="data_warehouse" (TƯƠNG ĐỐI) — bước mới vẫn chạy và ghi
+    `_meta/basis_autoheal.json` vào kho THẬT của máy chạy test (Dropbox), có thể gửi Telegram thật."""
+    import run as runpy
+    order: list[str] = []
+    monkeypatch.setattr(runpy, "_run", lambda cmd: order.append(cmd[1]) or 0)
+    monkeypatch.setattr(runpy, "_print_sync_breakdown", lambda _sub: None)
+    monkeypatch.setattr(bh, "run", lambda wh, **kw: order.append("basis-heal") or
+                        {"action": "empty"})
+    from types import SimpleNamespace
+    rc = runpy.cmd_sync(SimpleNamespace(warehouse=str(tmp_path), no_fix_units=True,
+                                        no_auto_heal=True))
+    assert rc == 0 and "basis-heal" not in order

@@ -104,6 +104,9 @@ def cmd_sync(args) -> int:
     2. **quarantine auto-heal** — refetch contract-rejected bars;
        archive after ``MAX_RETRIES_DEFAULT`` failures.
        Disable with ``--no-auto-heal``.
+    3. **basis-heal** — rebase tickers in the basis-drift ledger, append their
+       bars, report on Telegram (``vnstock_basis_heal``). ``--no-auto-heal``
+       or ``VNSTOCK_BASIS_AUTOHEAL=0`` turns it off.
     """
     # updater nay phan biet 1 (canh bao: co ma loi nhung phan lon xong) voi
     # 2 (fail cung: khong ma nao update duoc) — audit 06/08. Truoc day no LUON
@@ -187,14 +190,16 @@ def cmd_sync(args) -> int:
             print(f"[sync] auto-heal skipped: {exc}", file=sys.stderr)
     # Tự chữa SỔ CÁCH LY lệch cơ sở (08/12) — SAU updater để sổ đã gồm mã cửa gác
     # vừa chặn đêm nay. 07/12 sổ dồn 43 mã ~3,5 tuần không ai hay (FPT thiếu 8 phiên).
-    # Tắt: VNSTOCK_BASIS_AUTOHEAL=0 · ngưỡng: VNSTOCK_BASIS_AUTOHEAL_MAX (vnstock_basis_heal).
-    try:
-        import vnstock_basis_heal as _bh
-        _timed("basis-heal", lambda: _bh.run(
-            Path(args.warehouse), run_cmd=_run, python=sys.executable,
-            force=_datetime.now().weekday() >= 5))
-    except Exception as exc:
-        print(f"[sync] basis-heal skipped: {exc}", file=sys.stderr)
+    # Tắt: VNSTOCK_BASIS_AUTOHEAL=0 hoặc --no-auto-heal (tắt MỌI bước tự chữa) · ngưỡng:
+    # VNSTOCK_BASIS_AUTOHEAL_MAX (vnstock_basis_heal).
+    if not getattr(args, "no_auto_heal", False):
+        try:
+            import vnstock_basis_heal as _bh
+            _timed("basis-heal", lambda: _bh.run(
+                Path(args.warehouse), run_cmd=_run, python=sys.executable,
+                force=_datetime.now().weekday() >= 5))
+        except Exception as exc:
+            print(f"[sync] basis-heal skipped: {exc}", file=sys.stderr)
     _print_sync_breakdown(_sub)
     return 1 if warned else 0
 
@@ -2155,7 +2160,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Skip the post-sync fix-units pass "
                             "(raw-VND rescale)")
     sync.add_argument("--no-auto-heal", action="store_true",
-                       help="Skip the post-sync quarantine auto-heal pass")
+                       help="Skip the post-sync self-heal passes (quarantine refetch + basis-drift rebase)")
     sub.add_parser("validate", help="Re-run data contracts over full warehouse")
 
     heal = sub.add_parser("heal",
