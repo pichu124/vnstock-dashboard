@@ -220,11 +220,14 @@ def test_scan_skips_agent_worktrees_without_git(tmp_path, monkeypatch):
     assert _lsuffix_calls(tmp_path) == ["bom.py:1"]
 
 
-def test_scan_uses_git_and_honours_gitignore(tmp_path):
+def test_scan_uses_git_and_honours_gitignore(tmp_path, monkeypatch):
+    import os
     import shutil
     import subprocess
     if not shutil.which("git"):
         pytest.skip("không có git")
+    for k in [k for k in os.environ if k.startswith("GIT_")]:   # chạy trong git hook ⇒ GIT_DIR
+        monkeypatch.delenv(k, raising=False)                    # trỏ repo ngoài: git init đè nó
     _tree(tmp_path)
     (tmp_path / ".gitignore").write_text(".claude/\ndata_warehouse/\n.venv/\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
