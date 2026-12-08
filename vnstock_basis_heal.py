@@ -11,7 +11,10 @@ Bước con cuối của `run.py sync`, sau updater + rollup:
 3. Mã đã rời sổ ⇒ ``vnstock_updater.py --tickers …`` nối bar còn thiếu ngay (công cụ
    chữa không nối bar mới). Không ``--skip-if-done`` ⇒ không đụng marker pipeline.
 4. Báo Telegram MỘT tin khi có mã được chữa, khi có mã MỚI bị từ chối, hoặc khi sổ
-   quá ngưỡng. Mã bị từ chối đêm nào cũng thử lại nhưng chỉ réo lần đầu.
+   quá ngưỡng có mã MỚI. Mã bị từ chối đêm nào cũng thử lại nhưng chỉ réo lần đầu.
+   "Đã réo" (`announced` / `over_cap_announced` trong trạng thái) chỉ ghi khi tin ĐÃ
+   gửi được và mã ĐÃ được thử chữa — review 08/12: ghi sớm hơn thì mã bị chặn giá
+   (sổ quá ngưỡng rồi nâng ngưỡng, Telegram hỏng, lỗi giữa chừng) không bao giờ được réo.
 
 Vì sao (07/12): sổ dồn 43 mã trong ~3,5 tuần mà không ai hay — FPT thiếu 8 phiên,
 brief đọc GTGD thấp. Nguồn DNSE điều chỉnh lùi sau MỖI sự kiện quyền nên sổ lại
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -38,6 +42,8 @@ ENV_MAX = "VNSTOCK_BASIS_AUTOHEAL_MAX"
 DEFAULT_MAX = 30
 STATE_NAME = "basis_autoheal.json"
 _SHOW = 8                     # số mã tối đa gọi tên trong một tin Telegram
+_REREAD_TRIES = 3             # đọc lại sổ sau rebase: Dropbox có thể giữ file một nhịp
+_SLEEP = time.sleep           # test thay bằng hàm giả
 
 
 def enabled() -> bool:
@@ -94,10 +100,16 @@ def _names(items: "list[str]") -> str:
     return ", ".join(items[:_SHOW]) + more
 
 
-def telegram_text(res: dict, prev_left: "set[str]") -> "str | None":
-    """Tin Telegram cho một lượt, hoặc None khi không có gì đáng báo."""
+def telegram_text(res: dict, prev_announced: "set[str]" = frozenset(),
+                  prev_over_cap: "set[str]" = frozenset()) -> "str | None":
+    """Tin Telegram cho một lượt, hoặc None khi không có gì đáng báo. Hàm thuần.
+
+    `prev_announced`: mã bị từ chối ĐÃ báo được ở lượt trước · `prev_over_cap`: tập mã quá
+    ngưỡng đã báo được. Sổ quá ngưỡng mà không có mã nào mới ⇒ im (badge doctor vẫn réo)."""
     act = res.get("action")
     if act == "over_cap":
+        if set(res.get("tickers") or []) <= set(prev_over_cap):
+            return None
         n = len(res.get("tickers") or [])
         return (f"⚠️ <b>Sổ cách ly lệch cơ sở: {n} mã</b> (> ngưỡng tự chữa "
                 f"{res.get('cap')}) — KHÔNG tự chữa. Nhiều mã cùng lúc thường là nguồn đổi "
@@ -107,8 +119,8 @@ def telegram_text(res: dict, prev_left: "set[str]") -> "str | None":
     if act != "heal":
         return None
     healed = res.get("healed") or {}
-    left = list(res.get("left") or [])
-    new_left = [t for t in left if t not in prev_left]
+    left = [] if res.get("after_unknown") else list(res.get("left") or [])
+    new_left = [t for t in left if t not in prev_announced]
     if not healed and not new_left:
         return None
     lines = []
@@ -143,7 +155,10 @@ def run(warehouse: Path, *, run_cmd: "Callable[[list[str]], int]", python: str,
         print(f"[basis-heal] TẮT ({ENV_ON}=0) — sổ cách ly giữ nguyên, chữa tay khi cần")
         return res
     prev = _load_state(wh)
-    prev_left = set(prev.get("left") or [])
+    prev_ann = set(prev.get("announced") or [])
+    prev_oc = set(prev.get("over_cap_announced") or [])
+    # Mặc định GIỮ sổ "đã réo" — chỉ lượt chạy trọn vẹn + tin đã gửi được mới đổi nó.
+    res.update(announced=sorted(prev_ann), over_cap_announced=sorted(prev_oc))
     try:
         pending, err = read_pending(wh)
         cap = max_tickers()
@@ -151,12 +166,10 @@ def run(warehouse: Path, *, run_cmd: "Callable[[list[str]], int]", python: str,
         res.update(action=action, tickers=tickers, cap=cap)
         if action == "unreadable":
             res["error"] = err
-            res["left"] = sorted(prev_left)     # không biết gì mới ⇒ đừng réo lại cái cũ
             print(f"[basis-heal] ✗ không đọc được sổ cách ly ({err}) — bỏ lượt này")
         elif action == "empty":
-            res["left"] = []
+            res.update(left=[], announced=[], over_cap_announced=[])
         elif action == "over_cap":
-            res["left"] = tickers
             print(f"[basis-heal] ⚠️ sổ có {len(tickers)} mã > ngưỡng {cap} — KHÔNG tự "
                   f"chữa (nghi nguồn đổi cơ sở hàng loạt); soi tay trước")
         else:
@@ -167,8 +180,16 @@ def run(warehouse: Path, *, run_cmd: "Callable[[list[str]], int]", python: str,
                 cmd += ["--ticker", t]
             res["rebase_rc"] = run_cmd(cmd)
             after, err2 = read_pending(wh)
+            for _ in range(_REREAD_TRIES - 1):
+                if not err2:
+                    break
+                _SLEEP(1.0)
+                after, err2 = read_pending(wh)
             if err2:
+                # Không biết mã nào đã rời sổ ⇒ KHÔNG kết tội mã nào là "từ chối", không nối
+                # bar (lượt Daily sau nối mã đã rời sổ như thường).
                 res["error"] = f"đọc lại sổ hỏng: {err2}"
+                res["after_unknown"] = True
                 healed = []
             else:
                 after_set = {str(t).upper() for t in after}
@@ -186,15 +207,21 @@ def run(warehouse: Path, *, run_cmd: "Callable[[list[str]], int]", python: str,
     except Exception as e:                      # noqa: BLE001 — không bao giờ làm hỏng sync
         res["action"] = "error"
         res["error"] = f"{type(e).__name__}: {e}"
-        res.setdefault("left", sorted(prev_left))
         print(f"[basis-heal] ✗ lỗi, bỏ qua: {res['error']}")
-    text = telegram_text(res, prev_left)
+    text = telegram_text(res, prev_ann, prev_oc)
+    sent_ok = True
     if text:
         try:
             (send or _default_send)(text)
             res["notified"] = True
         except Exception as e:                  # noqa: BLE001
-            res["notified"] = False
+            res["notified"] = sent_ok = False
             print(f"[basis-heal] Telegram lỗi (bỏ qua): {e}")
+    if res.get("action") == "heal" and not res.get("after_unknown"):
+        left = set(res.get("left") or [])
+        # Mã đã rời sổ thì rời luôn sổ "đã réo" (quay lại sổ ⇒ réo lại).
+        res["announced"] = sorted(left if sent_ok else left & prev_ann)
+    elif res.get("action") == "over_cap" and text and sent_ok:
+        res["over_cap_announced"] = sorted(res.get("tickers") or [])
     _save_state(wh, res)
     return res

@@ -132,7 +132,13 @@
   được `vnstock_updater.py --tickers …` nối bar ngay ⇒ MỘT tin Telegram (mã chữa + hệ
   số; mã MỚI bị từ chối — mã bị từ chối lại không réo mỗi đêm). Sổ đọc hỏng hoặc >
   `VNSTOCK_BASIS_AUTOHEAL_MAX` (30) mã ⇒ KHÔNG đụng (hàng loạt = nghi nguồn đổi cơ sở,
-  soi `probe_price_basis` trước). Trạng thái `_meta/basis_autoheal.json`. Vì sao: 07/12
+  soi `probe_price_basis` trước; tin quá ngưỡng chỉ gửi lại khi có mã MỚI). Trạng thái
+  `_meta/basis_autoheal.json`: `left` = mã còn trong sổ sau lượt chữa (ghi nhận), còn
+  `announced` / `over_cap_announced` = "đã réo" — CHỈ ghi khi mã đã được THỬ chữa và tin
+  ĐÃ gửi được (review 08/12: ghi sớm thì mã bị chặn giá lọt réo vĩnh viễn khi sổ quá
+  ngưỡng rồi nâng ngưỡng, Telegram hỏng, hoặc lỗi giữa chừng). Đọc lại sổ sau rebase
+  hỏng (thử 3 lần) ⇒ "không biết", không kết tội mã nào. Chưa có trần thời gian riêng
+  (≤ 30 mã; rebase tự dừng sau 3 lỗi nguồn liền) — đo ở dòng `[sync] ⏱ basis-heal`. Vì sao: 07/12
   sổ dồn 43 mã ~3,5 tuần không ai hay — DNSE điều chỉnh lùi sau MỖI sự kiện quyền.
   Đọc sổ có phân biệt rỗng/hỏng: `vnstock_basis_guard.read_pending` (`load_pending`
   nuốt lỗi thành {} — chỉ dùng khi "không biết" được phép coi như rỗng).

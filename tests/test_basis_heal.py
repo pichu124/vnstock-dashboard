@@ -184,6 +184,109 @@ def test_a_broken_telegram_does_not_break_the_step(tmp_path):
     assert res["healed"] == {"FPT": 1.023}
 
 
+
+# ── Chống réo trùng: "đã báo" chỉ khi ĐÃ báo được (review 08/12) ───────────
+
+def test_over_cap_tickers_are_not_counted_as_already_refused(tmp_path, monkeypatch):
+    """Kịch bản A: đêm 1 sổ quá ngưỡng (chưa thử chữa mã nào); user nâng ngưỡng; đêm 2 có mã
+    bị từ chối ⇒ PHẢI được gọi tên — chưa thử thì chưa phải 'đã từ chối'."""
+    monkeypatch.setenv("VNSTOCK_BASIS_AUTOHEAL_MAX", "2")
+    _quarantine(tmp_path, AAA=1.1, BBB=1.2, CCC=1.3)
+    sent: list[str] = []
+    _run(tmp_path, _Fake(tmp_path), sent)
+    monkeypatch.setenv("VNSTOCK_BASIS_AUTOHEAL_MAX", "50")
+    _run(tmp_path, _Fake(tmp_path, heals={"AAA"}, rebase_rc=1), sent)
+    assert len(sent) == 2
+    assert "KHÔNG tự chữa được" in sent[1] and "BBB" in sent[1] and "CCC" in sent[1]
+
+
+def test_a_refusal_that_could_not_be_sent_is_announced_again(tmp_path):
+    """Kịch bản B: Telegram hỏng đúng đêm mã bị từ chối lần đầu ⇒ đêm sau réo lại."""
+    _quarantine(tmp_path, XYZ=1.31)
+
+    def _down(_text):
+        raise TimeoutError("Telegram timeout")
+
+    bh.run(tmp_path, run_cmd=_Fake(tmp_path, rebase_rc=1), python="py", send=_down,
+           now=datetime(2026, 12, 8, 19, 40))
+    sent: list[str] = []
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)
+    assert len(sent) == 1 and "XYZ" in sent[0]
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)
+    assert len(sent) == 1                       # đã báo được rồi thì thôi
+
+
+class _UpdaterBoom(_Fake):
+    def __call__(self, cmd):
+        if "vnstock_updater.py" in cmd:
+            raise RuntimeError("updater chết")
+        return super().__call__(cmd)
+
+
+def test_a_crash_after_the_rebase_does_not_swallow_the_refusal(tmp_path):
+    """Lỗi giữa chừng (lệnh nối bar ném) ⇒ không tin nào đi ⇒ mã bị từ chối chưa được báo."""
+    _quarantine(tmp_path, FPT=1.023, XYZ=1.31)
+    sent: list[str] = []
+    res = _run(tmp_path, _UpdaterBoom(tmp_path, heals={"FPT"}, rebase_rc=1), sent)
+    assert res["action"] == "error"
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)
+    assert any("XYZ" in t and "KHÔNG tự chữa được" in t for t in sent)
+
+
+def test_over_cap_warning_is_sent_once_per_new_ticker_set(tmp_path, monkeypatch):
+    """Sổ nằm quá ngưỡng nhiều đêm (07/12: 43 mã ~3,5 tuần) ⇒ réo một lần, mã MỚI thì réo lại."""
+    monkeypatch.setenv("VNSTOCK_BASIS_AUTOHEAL_MAX", "2")
+    _quarantine(tmp_path, AAA=1.1, BBB=1.2, CCC=1.3)
+    sent: list[str] = []
+    _run(tmp_path, _Fake(tmp_path), sent)
+    _run(tmp_path, _Fake(tmp_path), sent)
+    assert len(sent) == 1
+    _quarantine(tmp_path, DDD=1.4)
+    _run(tmp_path, _Fake(tmp_path), sent)
+    assert len(sent) == 2 and "4 mã" in sent[1]
+
+
+class _Corrupts(_Fake):
+    """Rebase chạy xong thì file sổ đọc không được (Dropbox đang giữ / ghi dở)."""
+
+    def __call__(self, cmd):
+        rc = super().__call__(cmd)
+        if any("rebase_ticker_history.py" in c for c in cmd):
+            bg.pending_path(self.wh).write_text("{ dở", encoding="utf-8")
+        return rc
+
+
+def test_unreadable_ledger_after_rebase_is_unknown_not_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(bh, "_SLEEP", lambda s: None)
+    _quarantine(tmp_path, FPT=1.023, XYZ=1.31)
+    sent: list[str] = []
+    res = _run(tmp_path, _Corrupts(tmp_path, heals={"FPT"}), sent)
+    assert "đọc lại sổ" in res["error"]
+    assert not any("KHÔNG tự chữa được" in t for t in sent)   # không biết thì không kết tội
+    assert res.get("announced", []) == []
+
+
+def test_reread_retries_before_giving_up(tmp_path, monkeypatch):
+    _quarantine(tmp_path, FPT=1.023, XYZ=1.31)
+    good = {}
+
+    def _sleep(_s):                             # lần đọc đầu hỏng; Dropbox nhả file ⇒ đọc lại được
+        bg.pending_path(tmp_path).write_text(json.dumps(good), encoding="utf-8")
+
+    monkeypatch.setattr(bh, "_SLEEP", _sleep)
+
+    class _Snap(_Corrupts):
+        def __call__(self, cmd):
+            rc = _Fake.__call__(self, cmd)
+            if any("rebase_ticker_history.py" in c for c in cmd):
+                good.update(json.loads(bg.pending_path(self.wh).read_text("utf-8")))
+                bg.pending_path(self.wh).write_text("{ dở", encoding="utf-8")
+            return rc
+
+    sent: list[str] = []
+    res = _run(tmp_path, _Snap(tmp_path, heals={"FPT"}, rebase_rc=1), sent)
+    assert res["healed"] == {"FPT": 1.023} and res["left"] == ["XYZ"] and "error" not in res
+
 # ── Nối dây vào pipeline ───────────────────────────────────────────────────
 
 def test_cmd_sync_runs_the_heal_after_the_updater(tmp_path, monkeypatch):
