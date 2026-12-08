@@ -136,7 +136,8 @@
   `_meta/basis_autoheal.json`: `left` = mã còn trong sổ sau lượt chữa (ghi nhận), còn
   `announced` / `over_cap_announced` = "đã réo" — CHỈ ghi khi mã đã được THỬ chữa và tin
   ĐÃ gửi được (review 08/12: ghi sớm thì mã bị chặn giá lọt réo vĩnh viễn khi sổ quá
-  ngưỡng rồi nâng ngưỡng, Telegram hỏng, hoặc lỗi giữa chừng). Đọc lại sổ sau rebase
+  ngưỡng rồi nâng ngưỡng, Telegram hỏng, hoặc lỗi giữa chừng); mọi lượt đọc được sổ thu
+  hẹp hai tập đó về mã ĐANG trong sổ (mã rời sổ rồi quay lại ⇒ réo lại). Đọc lại sổ sau rebase
   hỏng (thử 3 lần) ⇒ "không biết", không kết tội mã nào. Chưa có trần thời gian riêng
   (≤ 30 mã; rebase tự dừng sau 3 lỗi nguồn liền) — đo ở dòng `[sync] ⏱ basis-heal`. Vì sao: 07/12
   sổ dồn 43 mã ~3,5 tuần không ai hay — DNSE điều chỉnh lùi sau MỖI sự kiện quyền.

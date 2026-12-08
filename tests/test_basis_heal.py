@@ -246,6 +246,41 @@ def test_over_cap_warning_is_sent_once_per_new_ticker_set(tmp_path, monkeypatch)
     assert len(sent) == 2 and "4 mã" in sent[1]
 
 
+
+def test_a_second_over_cap_episode_with_familiar_tickers_is_announced(tmp_path, monkeypatch):
+    """Review 08/12 (lượt 2): đợt quá ngưỡng 1 ghi {S,A,B}; chữa tay A,B; S bị từ chối nằm sổ
+    nên sổ KHÔNG rỗng; vài tuần sau A,B quay lại (DNSE điều chỉnh lùi sau mỗi sự kiện quyền)
+    ⇒ đợt 2 PHẢI có tin, không được coi là 'đã réo' từ đợt 1."""
+    monkeypatch.setenv("VNSTOCK_BASIS_AUTOHEAL_MAX", "2")
+    _quarantine(tmp_path, SSS=1.5, AAA=1.1, BBB=1.2)
+    sent: list[str] = []
+    _run(tmp_path, _Fake(tmp_path), sent)                       # đợt 1: quá ngưỡng
+    bg.clear_drift(tmp_path, "AAA")
+    bg.clear_drift(tmp_path, "BBB")                             # chữa tay
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)          # SSS bị từ chối ⇒ réo
+    assert len(sent) == 2 and "SSS" in sent[1]
+    _quarantine(tmp_path, AAA=1.1, BBB=1.2)                     # đợt 2
+    _run(tmp_path, _Fake(tmp_path), sent)
+    assert len(sent) == 3 and "3 mã" in sent[2]
+
+
+def test_a_refused_ticker_that_left_during_over_cap_is_announced_when_it_returns(tmp_path,
+                                                                                 monkeypatch):
+    monkeypatch.setenv("VNSTOCK_BASIS_AUTOHEAL_MAX", "2")
+    _quarantine(tmp_path, RRR=1.3)
+    sent: list[str] = []
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)          # RRR bị từ chối ⇒ réo
+    _quarantine(tmp_path, AAA=1.1, BBB=1.2, CCC=1.3)
+    _run(tmp_path, _Fake(tmp_path), sent)                       # quá ngưỡng ⇒ réo
+    bg.clear_drift(tmp_path, "RRR")                             # chữa tay RRR
+    _run(tmp_path, _Fake(tmp_path), sent)                       # vẫn quá ngưỡng, không mã mới
+    assert len(sent) == 2
+    for t in ("AAA", "BBB", "CCC"):
+        bg.clear_drift(tmp_path, t)
+    _quarantine(tmp_path, RRR=1.4)                              # sự kiện quyền mới ⇒ RRR quay lại
+    _run(tmp_path, _Fake(tmp_path, rebase_rc=1), sent)
+    assert len(sent) == 3 and "RRR" in sent[2] and "KHÔNG tự chữa được" in sent[2]
+
 class _Corrupts(_Fake):
     """Rebase chạy xong thì file sổ đọc không được (Dropbox đang giữ / ghi dở)."""
 

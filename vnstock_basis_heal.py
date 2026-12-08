@@ -217,11 +217,19 @@ def run(warehouse: Path, *, run_cmd: "Callable[[list[str]], int]", python: str,
         except Exception as e:                  # noqa: BLE001
             res["notified"] = sent_ok = False
             print(f"[basis-heal] Telegram lỗi (bỏ qua): {e}")
-    if res.get("action") == "heal" and not res.get("after_unknown"):
-        left = set(res.get("left") or [])
-        # Mã đã rời sổ thì rời luôn sổ "đã réo" (quay lại sổ ⇒ réo lại).
-        res["announced"] = sorted(left if sent_ok else left & prev_ann)
-    elif res.get("action") == "over_cap" and text and sent_ok:
-        res["over_cap_announced"] = sorted(res.get("tickers") or [])
+    # Mọi lượt ĐỌC ĐƯỢC sổ thu hẹp hai tập "đã réo" về đúng mã đang trong sổ: mã rời sổ (chữa
+    # tay / tự chữa) rồi quay lại ⇒ réo lại. Thiếu bước này thì một đợt quá ngưỡng sau gồm
+    # mã quen thuộc im hoàn toàn (review 08/12 lượt 2). Lúc quá ngưỡng không gì tự xoá mã
+    # khỏi sổ nên thu hẹp không đẻ ra réo mỗi đêm.
+    act = res.get("action")
+    if act == "heal":
+        res["over_cap_announced"] = []          # sổ đã về dưới ngưỡng ⇒ đợt quá ngưỡng kết thúc
+        if not res.get("after_unknown"):
+            left = set(res.get("left") or [])
+            res["announced"] = sorted(left if sent_ok else left & prev_ann)
+    elif act == "over_cap":
+        now_in = set(res.get("tickers") or [])
+        res["announced"] = sorted(prev_ann & now_in)
+        res["over_cap_announced"] = sorted(now_in if (text and sent_ok) else prev_oc & now_in)
     _save_state(wh, res)
     return res
