@@ -36,7 +36,8 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
 
 ## Môi trường & lệnh chính
 - Windows + venv **vnstock thế hệ 6**: `& "$HOME\.venv_6x\Scripts\Activate.ps1"`; thư mục
-  làm việc `C:\vnstock`. Venv cũ `$HOME\.venv` (vnstock 4.x) chỉ để đối chiếu.
+  làm việc `C:\vnstock`. Venv cũ `$HOME\.venv` (vnstock 4.x) chỉ để đối chiếu. 💻 Laptop KHÔNG có
+  `.venv_6x` — lệnh cho laptop gọi thẳng python của task tin (`docs/VAN-HANH.md`, đo 09/12).
 - `pip install -r requirements.txt`. API keys trong `.env` — không bao giờ commit.
 - Nguồn dữ liệu khai MỘT chỗ: `VNSTOCK_SOURCE` / `VNSTOCK_SOURCE_ROUTES` trong `.env`, áp ở
   `vnstock_auth.configure_sources()`; KHÔNG ghi tên nguồn vào lệnh gọi (xem `AGENTS.md`).

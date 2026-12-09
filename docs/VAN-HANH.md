@@ -90,7 +90,11 @@
   "updater không chạy".
 - ⚠️ HAI MÁY: desktop `PICHU` (task Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) · laptop
   `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11 — `-OnlyNewsAlert`; Claude CLI qua
-  `CLAUDE_CODE_OAUTH_TOKEN` trong `.env`; KHÔNG được bật VPN công ty — Anthropic chặn 403). **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
+  `CLAUDE_CODE_OAUTH_TOKEN` trong `.env`; KHÔNG được bật VPN công ty — Anthropic chặn 403).
+  Laptop KHÔNG có `.venv_6x`: task gọi `C:\Users\Administrator\.venv\Scripts\python.exe`, user
+  `Administrator`, cwd `C:\vnstock` (đo 09/12 bằng `Get-ScheduledTask`) ⇒ lệnh giao cho laptop gọi
+  THẲNG python đó, đừng đưa lệnh kích hoạt `.venv_6x` của desktop. Token hết hạn/bị thu hồi ⇒
+  `claude setup-token` rồi thay giá trị trong `.env` — `/login` không đủ vì biến env thắng. **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
   — cả hai đều `C:\vnstock`, và venv đổi theo TÀI KHOẢN đăng nhập chứ không
   theo máy (desktop in `\admin\`, phát trước in `\Administrator\`). Dấu hiệu
   duy nhất đáng tin: `$env:COMPUTERNAME` + `Get-ScheduledTask -TaskName

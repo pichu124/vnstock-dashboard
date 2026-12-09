@@ -639,8 +639,10 @@ def news_alert_verdict(marker, now: "datetime | None" = None,
         return _result(key, name, "warn",
                        f"{summary} · ⚠ Claude lỗi ({str(claude_err)[:80]}) — chấm bằng ladder free"
                        + (f" — {age_h:.0f}h không có lượt mới" if stale else ""),
-                       "💻 LAPTOP: python vnstock_brief_pack.py --check — hết đăng nhập ⇒ chạy "
-                       "`claude`, gõ /login; KHÔNG bật VPN công ty (Anthropic chặn 403)"
+                       "💻 LAPTOP: python vnstock_brief_pack.py --check — hỏng xác thực ⇒ `claude "
+                       "setup-token`, dán token mới vào CLAUDE_CODE_OAUTH_TOKEN trong .env (biến "
+                       "này thắng /login); .env không có biến đó ⇒ `claude` → /login; KHÔNG bật "
+                       "VPN công ty (Anthropic chặn 403)"
                        + ("; rồi Get-ScheduledTaskInfo -TaskName 'VnStock News Alert' (máy tắt? "
                           "task tắt?)" if stale else ""))
     if stale:
