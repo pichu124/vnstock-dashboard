@@ -1168,6 +1168,8 @@ def test_doctor_warns_when_scoring_fell_back_from_claude():
     assert ok["status"] == "ok"                              # ladder theo cấu hình: không réo
     gone = doc.news_alert_verdict(m, now=NOW + timedelta(hours=60), active=True)
     assert "60h không có lượt mới" in gone["message"]         # máy tắt cả cuối tuần: nói luôn
+    assert "Get-ScheduledTaskInfo" in gone["fix"] and "/login" in gone["fix"]  # cả hai vế sửa
+    assert "Get-ScheduledTaskInfo" not in r["fix"]           # còn chạy đều: chỉ cần /login
 
 
 def test_doctor_news_alert_fixes_point_at_the_laptop():

@@ -12,8 +12,8 @@ Thiết kế + quyết định user: `docs/THIET-KE-DA-TAI-SAN.md` (§4c bảng 
    kèm dải sai số ĐÃ ĐO; quá ngưỡng ⇒ không ghi (ẩn). Brent giao ngay không ước tính được
    (p90 5,7%) ⇒ `display="hide"`, màn chính dùng đường cong HĐTL.
 3. **Kho riêng, một máy ghi.** `data_warehouse/assets/<KHOÁ>/<YYYY>.parquet` (Dropbox); KHÔNG
-   vào registry 13 chỉ số vĩ mô. Ghi từ 🖥️ desktop (task tin mỗi giờ + pipeline đêm); khoá
-   theo máy chặn hai tiến trình cùng ghi.
+   vào registry 13 chỉ số vĩ mô. Ghi từ 💻 laptop (task tin mỗi giờ, từ 11/11) và 🖥️ desktop
+   (pipeline đêm); khoá theo máy chặn hai tiến trình cùng ghi.
 
 Luật gộp khi một ngày đã có dòng từ nguồn khác: ngày ≥ hôm qua (giá trong ngày) ⇒ bản lấy
 MỚI hơn thắng; ngày cũ hơn ⇒ theo thứ tự ưu tiên `Spec.sources`.

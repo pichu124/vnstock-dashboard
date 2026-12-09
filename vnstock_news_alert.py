@@ -216,8 +216,8 @@ def gnews_source(feed: dict) -> Source:
 
 
 # Nguồn NƯỚC NGOÀI chỉ cho cảnh báo (KHÔNG vào news_feeds._FEEDS để brief chiều
-# và cache tin không đổi). URL là ứng viên — sandbox không fetch được, 🖥️ desktop
-# xác minh bằng `python run.py news-alert --diag`; feed ❌ thì enabled=False hoặc
+# và cache tin không đổi). URL là ứng viên — sandbox không fetch được, máy chạy task
+# tin (💻 laptop từ 11/11) xác minh bằng `python run.py news-alert --diag`; feed ❌ thì enabled=False hoặc
 # xoá dòng. Danh sách chốt theo khảo sát U68 (02/10): 4 lens + phản biện —
 #   • WSJ: host cũ feeds.a.dj.com ĐÓNG BĂNG từ 01/2025 (vẫn 200 nhưng tin cuối
 #     24/01/2025) ⇒ dùng feeds.content.dowjones.io (cùng host MarketWatch đang dùng).
