@@ -1409,7 +1409,7 @@ def cmd_news(args) -> int:
 
 def cmd_news_alert(args) -> int:
     """Cảnh báo TIN QUAN TRỌNG theo giờ → Telegram (#31, 02/10). Task
-    'VnStock News Alert' gọi mỗi giờ 24/7 trên 🖥️ desktop; KHÔNG nằm
+    'VnStock News Alert' gọi mỗi giờ 24/7 trên 💻 laptop (từ 11/11); KHÔNG nằm
     trong `all`. Không tin mới ⇒ im lặng, không gọi LLM. Exit 0/1 — không bao
     giờ 2 (một feed ốm không được làm task báo fail cứng)."""
     try:

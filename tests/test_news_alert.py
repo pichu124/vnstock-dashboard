@@ -1130,6 +1130,57 @@ def test_doctor_news_alert_verdicts():
     assert dead["status"] == "error"
 
 
+
+def test_footer_says_why_claude_was_skipped():
+    """09/12 (ảnh Telegram user): tin giờ chỉ ghi "chấm bởi ladder free" — không biết Claude
+    hỏng vì sao (hết đăng nhập? VPN?) ⇒ phải ghi lý do ngắn ngay trong tin."""
+    err = "CLI báo lỗi: Invalid API key · Please run /login " + "x" * 200
+    txt = na.format_message([_rec(80, title="Tin")], NOW, 75, "ladder", claude_err=err)
+    foot = txt.splitlines()[-1]
+    assert "ladder free" in foot and "Claude lỗi" in foot and "/login" in foot
+    assert len(foot) < 260                                  # lý do bị cắt gọn, không tràn tin
+    plain = na.format_message([_rec(80, title="Tin")], NOW, 75, "ladder")
+    assert "Claude lỗi" not in plain                        # ladder do cấu hình ⇒ không báo lỗi
+
+
+def test_footer_reason_survives_the_telegram_sanitizer_once():
+    """Review 09/12: `send_message` tự escape `&<>` (`_sanitize_html`) ⇒ escape thêm ở đây là
+    Telegram hiện 'S&amp;P'. Lỗi CLI chép chữ model trả về nên `&`, `<`, cả `<b>` là thường."""
+    import vnstock_telegram as tg
+    err = "CLI trả chữ không phải JSON: S&P 500 tăng, P/E < 10 <b>đậm"
+    txt = na.format_message([_rec(80, title="Tin")], NOW, 75, "ladder", claude_err=err)
+    out = tg._sanitize_html(txt, allow_links=True).splitlines()[-1]
+    assert "S&amp;P 500" in out and "&amp;amp;" not in out and "&amp;lt;" not in out
+    assert out.count("<b>") == out.count("</b>")             # chữ lỗi không mở được tag thật
+
+
+def test_doctor_warns_when_scoring_fell_back_from_claude():
+    """Lượt rơi về ladder vì Claude lỗi KHÔNG có `error` (vẫn gửi được) ⇒ badge từng ✅ im."""
+    import vnstock_doctor as doc
+    m = {"ran_at": NOW.isoformat(), "machine": "CFA-BINHLD-LT", "fetched": 40, "new": 3,
+         "sent": 1, "engine": "ladder", "error": None,
+         "claude_error": "CLI báo lỗi: Invalid API key · Please run /login"}
+    r = doc.news_alert_verdict(m, now=NOW + timedelta(minutes=20), active=True)
+    assert r["status"] == "warn" and "/login" in r["message"] and "ladder" in r["message"]
+    assert "💻 LAPTOP" in r["fix"] and "brief_pack.py --check" in r["fix"]
+    ok = doc.news_alert_verdict({**m, "claude_error": None}, now=NOW + timedelta(minutes=20),
+                                active=True)
+    assert ok["status"] == "ok"                              # ladder theo cấu hình: không réo
+    gone = doc.news_alert_verdict(m, now=NOW + timedelta(hours=60), active=True)
+    assert "60h không có lượt mới" in gone["message"]         # máy tắt cả cuối tuần: nói luôn
+
+
+def test_doctor_news_alert_fixes_point_at_the_laptop():
+    """Tin giờ chạy ở 💻 LAPTOP từ 11/11 (desktop đã tắt task) — lời khuyên '🖥️ DESKTOP: chạy
+    lại setup_scheduled_tasks.ps1' là dạy đăng ký task tin ở desktop ⇒ gửi trùng."""
+    import vnstock_doctor as doc
+    for marker in (None, {"ran_at": NOW.isoformat(), "machine": "M", "error": "x"},
+                   {"ran_at": NOW.isoformat(), "machine": "M", "error": None, "engine": "claude"}):
+        r = doc.news_alert_verdict(marker, now=NOW + timedelta(hours=5), active=True)
+        assert "🖥️" not in r["fix"], r["fix"]
+    off = doc.news_alert_verdict(None)
+    assert "-OnlyNewsAlert" in off["fix"]
+
 def test_doctor_check_reads_marker_and_is_wired(tmp_path, monkeypatch):
     import vnstock_doctor as doc
     monkeypatch.setattr(doc, "_META", tmp_path)

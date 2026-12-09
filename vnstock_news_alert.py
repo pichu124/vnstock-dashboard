@@ -1,6 +1,6 @@
 """vnstock_news_alert — cảnh báo TIN QUAN TRỌNG theo giờ → Telegram (02/10/2026, #31).
 
-Chạy bằng Task Scheduler 🖥️ DESKTOP mỗi giờ, 24/7 cả CN (`run.py news-alert`; user chốt 04/10 —
+Chạy bằng Task Scheduler ở ĐÚNG MỘT máy — 💻 LAPTOP từ 11/11 (desktop đã tắt task) — mỗi giờ, 24/7 cả CN (`run.py news-alert`; user chốt 04/10 —
 bản đầu 07–22h T2–T7):
 
     NGUỒN (registry `SOURCES`) → `normalize_item` (schema chung) → lọc liên quan
@@ -1686,6 +1686,7 @@ def _icon(sc: int) -> str:
 
 
 _ARROW = {"positive": "▲", "negative": "▼", "neutral": "◆"}
+CLAUDE_ERR_SHOW = 120         # ký tự lý do Claude lỗi in ở chân tin
 _ENGINE_LABEL = {"claude": "Claude Code", "ladder": "ladder free", "none": "chưa chấm",
                  "prev": "lượt trước (tin dư)"}
 
@@ -1716,7 +1717,8 @@ _DOC_MARK = {DOC_BODY: "📄 đã đọc bài", DOC_POST: "💬 bài mạng xã 
 
 def format_message(recs: list, now: datetime, min_score: int = DEFAULT_MIN_SCORE,
                    engine: str = "none", min_value: "int | None" = None,
-                   review_failed: bool = False, quota: "tuple | None" = None) -> str:
+                   review_failed: bool = False, quota: "tuple | None" = None,
+                   claude_err: "str | None" = None) -> str:
     """HTML Telegram: b/i + `<a href>` (gửi qua `send_message(allow_links=True)`).
     Tiêu đề BẤM ĐƯỢC thay cho dòng URL trần — link Google News ~250 ký tự,
     trên điện thoại mỗi link chiếm 3–4 dòng (dry-run desktop 04/10)."""
@@ -1744,6 +1746,13 @@ def format_message(recs: list, now: datetime, min_score: int = DEFAULT_MIN_SCORE
         lines.append("")
     gate = f" · đáng đọc ≥ {min_value}" if min_value is not None else ""
     warn = " · ⚠ Claude lỗi ở bước đọc kỹ — gửi theo điểm tác động" if review_failed else ""
+    if engine == "ladder" and claude_err:
+        # 09/12: tin chỉ ghi "chấm bởi ladder free" — không biết Claude hỏng vì sao (hết
+        # đăng nhập trên máy chạy task? VPN?). Ghi lý do NGẮN ngay trong tin. KHÔNG escape:
+        # `send_message` tự escape `&<>` (escape hai lần ⇒ Telegram hiện "&amp;"); chỉ đổi
+        # `<>` để chữ lỗi kiểu "<b>" không bị bộ lọc mở lại thành tag thật.
+        why = _one_line(claude_err)[:CLAUDE_ERR_SHOW].replace("<", "‹").replace(">", "›")
+        warn += f" · ⚠ Claude lỗi ({why}) — rơi về ladder"
     n_top = sum(1 for r in recs if r.get("_topup"))
     head = f"{len(recs) - n_top} tin ≥ {min_score}/100{gate}"
     if n_top and quota:
@@ -1915,7 +1924,7 @@ def run(*, now: Optional[datetime] = None, dry_run: bool = False, force: bool = 
         engine_label = eng if eng != "none" else "prev"
         text = format_message([{**r, "_topup": h in top_h} for h, r in picked], now, min_score,
                               engine_label, min_value=min_value, review_failed=bool(review_err),
-                              quota=(rate, floor_value, floor_score))
+                              quota=(rate, floor_value, floor_score), claude_err=claude_err)
         if dry_run:
             print(f"[{TAG}] --dry-run: {len(picked)} tin sẽ gửi\n" + text)
         else:

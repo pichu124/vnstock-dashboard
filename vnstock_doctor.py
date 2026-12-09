@@ -590,8 +590,10 @@ def news_alert_verdict(marker, now: "datetime | None" = None,
     error= lỗi ≥ 3 lượt liền (marker ghi `error_streak`)"""
     name = "Cảnh báo tin mỗi giờ (news-alert)"
     key = "news_alert"
-    fix_setup = ("🖥️ DESKTOP: chạy lại scripts/setup_scheduled_tasks.ps1 (Admin, venv) để "
-                 "có task 'VnStock News Alert'; thử tay: python run.py news-alert --dry-run")
+    # Tin giờ chạy ở ĐÚNG MỘT máy — 💻 LAPTOP từ 11/11 (desktop đã tắt task): khuyên đăng ký
+    # ở desktop là đẻ tin gửi trùng.
+    fix_setup = ("💻 LAPTOP: chạy lại scripts/setup_scheduled_tasks.ps1 -OnlyNewsAlert (Admin, "
+                 "venv) để có task 'VnStock News Alert'; thử tay: python run.py news-alert --dry-run")
     if not isinstance(marker, dict):
         return _result(key, name, "off", "chưa có news_alert_status.json — chưa chạy lần nào",
                        fix_setup)
@@ -620,7 +622,7 @@ def news_alert_verdict(marker, now: "datetime | None" = None,
         status = "error" if streak >= 3 else "warn"
         return _result(key, name, status,
                        f"{summary} · ❌ {err}" + (f" ({streak} lượt liền)" if streak > 1 else ""),
-                       "🖥️ DESKTOP: Select-String '\\[news-alert\\]' run_daily.log; mạng/feed → "
+                       "💻 LAPTOP: Select-String '\\[news-alert\\]' run_daily.log; mạng/feed → "
                        "python vnstock_news_feeds.py --diag; Claude → python vnstock_brief_pack.py "
                        "--check; Telegram → python run.py telegram test")
     if active is None:
@@ -629,10 +631,20 @@ def news_alert_verdict(marker, now: "datetime | None" = None,
             active, _ = _na.in_active_hours(now)
         except Exception:
             active = False
-    if active and age_h is not None and age_h > 3:
+    stale = bool(active and age_h is not None and age_h > 3)
+    claude_err = marker.get("claude_error")
+    if engine == "ladder" and claude_err:
+        # 09/12: lượt rơi về ladder vì Claude lỗi vẫn gửi được nên KHÔNG có `error` ⇒ badge
+        # từng ✅ trong khi tin chấm bằng ladder free (máy chạy task hết đăng nhập Claude).
+        return _result(key, name, "warn",
+                       f"{summary} · ⚠ Claude lỗi ({str(claude_err)[:80]}) — chấm bằng ladder free"
+                       + (f" — {age_h:.0f}h không có lượt mới" if stale else ""),
+                       "💻 LAPTOP: python vnstock_brief_pack.py --check — hết đăng nhập ⇒ chạy "
+                       "`claude`, gõ /login; KHÔNG bật VPN công ty (Anthropic chặn 403)")
+    if stale:
         return _result(key, name, "warn",
                        f"{summary} — {age_h:.0f}h không có lượt mới trong khung giờ gửi",
-                       "🖥️ DESKTOP: Get-ScheduledTaskInfo -TaskName 'VnStock News Alert' (máy tắt? "
+                       "💻 LAPTOP: Get-ScheduledTaskInfo -TaskName 'VnStock News Alert' (máy tắt? "
                        "task tắt?); hai máy thấy khác nhau ⇒ kiểm icon Dropbox trước")
     return _result(key, name, "ok", summary, "")
 
@@ -1139,7 +1151,7 @@ def check_assets(now: "datetime | None" = None) -> dict:
     if py_age is None or py_age > 3:
         issues.append(f"lượt Python cuối cách đây {py_age:.0f} giờ" if py_age is not None
                       else "không đọc được giờ lượt Python")
-        fixes.append("🖥️ DESKTOP: Get-ScheduledTaskInfo -TaskName 'VnStock News Alert' "
+        fixes.append("💻 LAPTOP: Get-ScheduledTaskInfo -TaskName 'VnStock News Alert' "
                      "(lượt mỗi giờ đi kèm task tin) · chạy tay ○ python run.py assets")
     base = _META.parent / "assets"
     shown = [k for k, sp in va.REGISTRY.items() if sp.display == "show"]
