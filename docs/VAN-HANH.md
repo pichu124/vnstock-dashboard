@@ -94,7 +94,13 @@
   Laptop KHÔNG có `.venv_6x`: task gọi `C:\Users\Administrator\.venv\Scripts\python.exe`, user
   `Administrator`, cwd `C:\vnstock` (đo 09/12 bằng `Get-ScheduledTask`) ⇒ lệnh giao cho laptop gọi
   THẲNG python đó, đừng đưa lệnh kích hoạt `.venv_6x` của desktop. Token hết hạn/bị thu hồi ⇒
-  `claude setup-token` rồi thay giá trị trong `.env` — `/login` không đủ vì biến env thắng. **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
+  `claude setup-token` rồi thay giá trị trong `.env` — `/login` không đủ vì biến env thắng.
+  Từ 09/12 🖥️ desktop CŨNG xác thực bằng `CLAUDE_CODE_OAUTH_TOKEN` trong `.env` (trước đó dùng phiên
+  `/login`, hết hạn "could not be refreshed" — task đêm không ai đăng nhập lại; cùng ngày token laptop
+  bị "revoked"). `.env` KHÔNG đồng bộ ⇒ token hỏng thì sửa TỪNG máy (⇄): `--check` báo `revoked`/
+  `expired` ⇒ `claude setup-token` (desktop gọi `C:\Users\admin\.local\bin\claude.exe`, exe ghim trong
+  `.env`) → thay dòng trong `.env` → `--check` phải ra `"ok": true` + `"authMethod": "oauth_token"`.
+  **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
   — cả hai đều `C:\vnstock`, và venv đổi theo TÀI KHOẢN đăng nhập chứ không
   theo máy (desktop in `\admin\`, phát trước in `\Administrator\`). Dấu hiệu
   duy nhất đáng tin: `$env:COMPUTERNAME` + `Get-ScheduledTask -TaskName
