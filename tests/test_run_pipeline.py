@@ -601,8 +601,8 @@ def _claude_engine_stubs(monkeypatch, cli_result, tmp_path) -> dict:
                         lambda text, pack, **kw: {"text": text + "|G", "warnings": ["w"],
                                                   "brief_id": 1, "auto_score": 0.5})
 
-    def _push(ai_block=None, engine=None):
-        seen["ai_block"], seen["engine"] = ai_block, engine
+    def _push(ai_block=None, engine=None, claude_error=None):
+        seen["ai_block"], seen["engine"], seen["claude_error"] = ai_block, engine, claude_error
         return {"result": {"message_id": 5}}
     monkeypatch.setattr(_tg, "push_close_brief", _push)
     return seen
@@ -778,7 +778,8 @@ def test_ladder_fallback_marker_carries_reason_and_ladder_agent(tmp_path, monkey
     _claude_engine_stubs(monkeypatch, ("", "claude CLI quá 600s — bỏ", {"elapsed_s": 600}),
                          tmp_path)
 
-    def _push(ai_block=None, engine=None):
+    def _push(ai_block=None, engine=None, claude_error=None):
+        assert claude_error == "claude CLI quá 600s — bỏ"
         _tg.LAST_BRIEF_AGENT = "Gemini 3.5 Flash (fallback: gemini-3.5-flash-lite)"
         return {"result": {"message_id": 5}}
     monkeypatch.setattr(_tg, "push_close_brief", _push)

@@ -374,19 +374,34 @@ def pipeline_reach_verdict(updater: "dict | None", brief: "dict | None",
         if brief_date and brief_date >= target:
             return True, "brief chiều đã đẩy"
         if skipped_date and skipped_date >= target:
-            return True, (f"brief chiều TẮT bằng {skipped.get('reason') or 'cờ'} "
+            return True, (f"brief chiều không gửi: {skipped.get('reason') or 'cờ'} "
                           f"trên {skipped.get('machine') or '?'} (ghi ở brief_push.json)")
         return False, ""
 
     def _brief_missing(target: date) -> dict:
         brief_txt = brief_date.isoformat() if brief_date else "chưa có marker"
         resend_ok = now.weekday() >= 5 and target == session     # T7/CN vẫn là phiên T6
-        return _result(key, name, "warn",
-                       f"sync {target.isoformat()} đã tới kho này ({how}) nhưng brief "
-                       f"chiều {target.isoformat()} CHƯA (brief_push: {brief_txt}) — pipeline "
-                       "đứt sau bước sync, brief bị bỏ qua, hoặc brief đẩy từ máy khác "
-                       "chưa sync về",
-                       _FIX_BRIEF_MISSING + (_FIX_BRIEF_RESEND if resend_ok else _FIX_BRIEF_PAST))
+        return {**_result(key, name, "warn",
+                          f"sync {target.isoformat()} đã tới kho này ({how}) nhưng brief "
+                          f"chiều {target.isoformat()} CHƯA (brief_push: {brief_txt}) — pipeline "
+                          "đứt sau bước sync, brief bị bỏ qua, hoặc brief đẩy từ máy khác "
+                          "chưa sync về",
+                          _FIX_BRIEF_MISSING + (_FIX_BRIEF_RESEND if resend_ok
+                                                else _FIX_BRIEF_PAST)),
+                "missing": "brief", "session": target.isoformat()}
+
+    def _older_brief_gap(target: date) -> "dict | None":
+        """Phiên `target` chưa xét brief được (đang chạy / chạy bù) — nhưng phiên TRƯỚC nó thì
+        xét được. Không có bước này, brief mất cả tuần mà badge tối nào cũng ✅ (23/12).
+        Chưa từng có marker brief ⇒ không kết luận."""
+        prev = _prev_trading_day(target)
+        if brief_date is None or _brief_state(prev)[0]:
+            return None
+        return {**_result(key, name, "warn",
+                          f"brief chiều {prev.isoformat()} CHƯA gửi (brief gần nhất: "
+                          f"{brief_date.isoformat()}) — phát {target.isoformat()} đang tới "
+                          f"({how}), xem tối nay có brief không", _FIX_BRIEF_MISSING),
+                "missing": "brief", "session": prev.isoformat()}
 
     def _is_catchup(target: date) -> bool:
         """Lượt sync chạy bù SÁNG hôm sau (ngày làm việc, trước 15:05, sau
@@ -402,6 +417,8 @@ def pipeline_reach_verdict(updater: "dict | None", brief: "dict | None",
                            f"phát tối {session.isoformat()} đã tới kho này — {how} · "
                            f"{brief_txt}", "")
         if now.date() == session or fresh:
+            if gap := _older_brief_gap(session):
+                return gap
             why = ("phát còn đang chạy — bước 13 luôn trước bước 14; xét lại từ "
                    "sáng mai" if now.date() == session
                    else "các bước sau sync còn đang chạy")
@@ -413,6 +430,9 @@ def pipeline_reach_verdict(updater: "dict | None", brief: "dict | None",
     target = session if due else _prev_trading_day(session)
     if covered >= target:
         ok_brief, brief_txt = _brief_state(target)
+        if not ok_brief and (_is_catchup(target) or fresh) \
+                and (gap := _older_brief_gap(target)):
+            return gap
         if not ok_brief and _is_catchup(target):
             brief_txt = (f"brief chiều {target.isoformat()} không gửi — chạy bù sáng "
                          f"{ran_txt} không gửi brief cũ (theo thiết kế)")
@@ -434,13 +454,14 @@ def pipeline_reach_verdict(updater: "dict | None", brief: "dict | None",
         else:
             extra = (f" — brief {target.isoformat()} đã đẩy mà sync chưa: updater lỗi "
                      "trước khi ghi marker, hoặc brief gửi tay từ máy khác")
-    return _result(key, name, "warn",
-                   f"phát tối {target.isoformat()} CHƯA tới kho này — sync gần nhất phủ "
-                   f"phiên {covered.isoformat()} ({how}) — pipeline không chạy HOẶC "
-                   "Dropbox tắt sync (hoặc máy bật muộn đang chạy dở, hoặc hôm đó nghỉ "
-                   f"lễ không có phiên){extra} — các badge tuổi data bên dưới cũ theo "
-                   "là HỆ QUẢ, không phải lỗi riêng",
-                   _FIX_NOT_REACHED)
+    return {**_result(key, name, "warn",
+                      f"phát tối {target.isoformat()} CHƯA tới kho này — sync gần nhất phủ "
+                      f"phiên {covered.isoformat()} ({how}) — pipeline không chạy HOẶC "
+                      "Dropbox tắt sync (hoặc máy bật muộn đang chạy dở, hoặc hôm đó nghỉ "
+                      f"lễ không có phiên){extra} — các badge tuổi data bên dưới cũ theo "
+                      "là HỆ QUẢ, không phải lỗi riêng",
+                      _FIX_NOT_REACHED),
+            "missing": "sync", "session": target.isoformat()}
 
 
 def check_pipeline_reach() -> dict:
@@ -514,13 +535,17 @@ def _engine_setting() -> str:
     return ""
 
 
-def brief_engine_verdict(marker, configured: str, ledger_days: list,
-                         today=None) -> dict:
+_ENGINE_MARKER_MAX_DAYS = 5      # brief gần nhất cũ hơn thế thì "do Claude viết" hết ý nghĩa
+
+
+def brief_engine_verdict(marker, configured: str, ledger_today: "dict | None" = None,
+                         today: "date | None" = None) -> dict:
     """Hàm thuần. `marker` = brief_push.json (dict/None); `configured` =
-    "claude"/"ladder"/""; `ledger_days` = [{"ok": n, "fail": m}, …] các dòng
-    ClaudeCode của 3 ngày gần nhất (mới → cũ), thiếu ngày thì bỏ.
+    "claude"/"ladder"/""; `ledger_today` = {"ok": n, "fail": m, "last_error": …}
+    các dòng ClaudeCode HÔM NAY.
     Không bao giờ đỏ vì brief không đi — brief vẫn đi bằng ladder; đỏ khi
-    Claude hỏng LIÊN TIẾP ≥3 ngày mà cấu hình vẫn claude (user đi vắng)."""
+    `claude_fail_streak` trong marker ≥3 PHIÊN liền (sổ LLM gộp cả laptop nên
+    không đếm được: laptop chạy tốt là che desktop chết)."""
     name = "Engine brief (Claude Code)"
     key = "brief_engine"
     if configured != "claude":
@@ -531,51 +556,63 @@ def brief_engine_verdict(marker, configured: str, ledger_days: list,
     engine = str(mk.get("engine") or "")
     agent = mk.get("agent") or "?"
     close = mk.get("close") or "?"
-    dead_days = [d for d in ledger_days if isinstance(d, dict)
-                 and int(d.get("fail", 0)) > 0 and int(d.get("ok", 0)) == 0]
-    fix = ("python vnstock_brief_pack.py --check (🖥️ DESKTOP, dưới tài khoản chạy "
-           "task) — exe/đăng nhập/probe; sửa VNSTOCK_CLAUDE_CLI_EXE hoặc `claude` → /login")
-    if engine in ("claude", "claude-file"):
-        return _result(key, name, "ok",
-                       f"brief phiên {close} do {agent} ({engine})", "")
+    today = today or date.today()
+    row = ledger_today if isinstance(ledger_today, dict) else {}
+    fix = ("🖥️ DESKTOP: python vnstock_brief_pack.py --check (dưới tài khoản chạy task) — hỏng "
+           "đăng nhập ⇒ `claude setup-token`, thay CLAUDE_CODE_OAUTH_TOKEN trong .env; không "
+           "thấy exe ⇒ VNSTOCK_CLAUDE_CLI_EXE")
     if engine == "ladder":
         why = mk.get("claude_error") or "không rõ lý do (marker cũ, chưa có claude_error)"
-        if len(dead_days) >= 3:
+        streak = _int0(mk.get("claude_fail_streak"))
+        if streak >= 3:
             return _result(key, name, "error",
-                           f"Claude hỏng {len(dead_days)} ngày liền, brief phiên {close} "
+                           f"Claude hỏng {streak} phiên liền, brief phiên {close} "
                            f"rơi về ladder ({agent}): {why}", fix)
         return _result(key, name, "warn",
                        f"brief phiên {close} rơi về ladder ({agent}): {why}", fix)
+    # Xét hôm nay TRƯỚC marker: doctor chạy trước brief nên marker còn nói về phiên trước. Một
+    # lượt lỗi lẻ thì chưa kết luận.
+    if _int0(row.get("ok")) == 0 and _int0(row.get("fail")) >= 2:
+        return _result(key, name, "warn",
+                       f"hôm nay Claude lỗi cả {_int0(row.get('fail'))} lượt "
+                       f"({str(row.get('last_error') or '?')[:120]}) — brief gần nhất "
+                       f"(phiên {close}) do {agent}", fix)
+    if engine in ("claude", "claude-file"):
+        closed = _iso_date(mk.get("close"))
+        skipped = mk.get("skipped") if isinstance(mk.get("skipped"), dict) else {}
+        skip_date = _iso_date(skipped.get("session"))
+        if closed and not (skip_date and skip_date > closed) \
+                and (today - closed).days > _ENGINE_MARKER_MAX_DAYS:
+            return _result(key, name, "warn",
+                           f"brief gần nhất là phiên {close} ({(today - closed).days} ngày trước, "
+                           f"do {agent}) — không biết Claude còn viết được không", fix)
+        return _result(key, name, "ok",
+                       f"brief phiên {close} do {agent} ({engine})", "")
     return _result(key, name, "ok",
                    "cấu hình claude, chưa có brief nào đi qua engine mới "
                    "(marker chưa có `engine`) — xem lại sau phát tối", "")
 
 
 def check_brief_engine() -> dict:
-    """Đọc marker + cấu hình + sổ ClaudeCode 3 ngày rồi giao cho verdict."""
+    """Đọc marker + cấu hình + sổ ClaudeCode hôm nay rồi giao cho verdict."""
     try:
         marker = json.loads((_META / "brief_push.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         marker = None
-    days: list = []
     try:
-        from datetime import timedelta as _td
         from vnstock_llm_ledger import summary
-        for back in range(3):
-            d = (date.today() - _td(days=back)).isoformat()
-            s = summary(d)
-            if not s or s.get("day") != d:
-                continue
-            agg = {"ok": 0, "fail": 0}
-            for k, row in (s.get("providers") or {}).items():
-                if str(k).startswith("ClaudeCode:"):
-                    agg["ok"] += int(row.get("ok", 0))
-                    agg["fail"] += int(row.get("fail", 0))
-            if agg["ok"] or agg["fail"]:
-                days.append(agg)
+        row = _claude_rows(summary(date.today().isoformat()).get("providers") or {})
     except Exception:
-        days = []
-    return brief_engine_verdict(marker, _engine_setting(), days)
+        row = None
+    return brief_engine_verdict(marker, _engine_setting(), row)
+
+
+def _claude_rows(providers: dict) -> dict:
+    """Gộp các dòng `ClaudeCode:<model>` của một ngày trong sổ LLM."""
+    rows = [r for k, r in providers.items() if str(k).startswith("ClaudeCode:")]
+    return {"ok": sum(_int0(r.get("ok")) for r in rows),
+            "fail": sum(_int0(r.get("fail")) for r in rows),
+            "last_error": next((r["last_error"] for r in rows if r.get("last_error")), "")}
 
 
 def news_alert_verdict(marker, now: "datetime | None" = None,
@@ -885,10 +922,24 @@ def check_market_news() -> dict:
     recent = [it for it in items if (it.get("_date_sort") or "") >= cutoff]
     analyzed = sum(1 for it in recent if it.get("_impact"))
     status = "ok" if age is not None and age <= 3 else "warn"
+    if status == "ok" and len(recent) >= 10 and not analyzed and _news_analysis_on():
+        return _result("market_news", name, "warn",
+                       f"{len(recent)} tin ≤3 ngày nhưng 0 tin được phân tích — brief mất khối "
+                       "tin kinh tế/chính trị",
+                       "python run.py news, rồi python vnstock_llm_ledger.py --show xem provider "
+                       "nào lỗi")
     return _result("market_news", name, status,
                    f"fetch {_fmt_age(age)} · {len(recent)} tin ≤3 ngày "
                    f"({analyzed} có tác động LLM)",
                    "python run.py news" if status != "ok" else "")
+
+
+def _news_analysis_on() -> bool:
+    """Máy này CÓ đường phân tích tin không (key free, Claude, hoặc route trả phí). Không có thì
+    "0 tin phân tích" là cấu hình, không phải hỏng."""
+    from vnstock_news_feeds import _claude_engine, _paid_analyze_enabled
+    from vnstock_sentiment import available_provider
+    return bool(available_provider() or _claude_engine() or _paid_analyze_enabled())
 
 
 def check_ticker_news() -> dict:
@@ -1000,6 +1051,14 @@ def check_llm_ledger() -> dict:
                        msg + " — TOÀN BỘ call lỗi (ladder down)",
                        "python scripts/probe_models.py soi slug/key; "
                        "python vnstock_llm_ledger.py --show soi provider")
+    # Claude chết hẳn mà ladder gánh hết thì tổng số vẫn đẹp. Máy cố ý dùng ladder: bỏ qua
+    # (dòng ClaudeCode khi đó là của máy kia).
+    cl = _claude_rows(day)
+    if cl["fail"] >= 3 and not cl["ok"] and _any_claude_step():
+        return _result("llm_ledger", name, "warn",
+                       msg + f" — Claude Code 0/{cl['fail']} lượt được, mọi bước đang chạy bằng "
+                       f"ladder ({str(cl['last_error'] or '?')[:100]})",
+                       "python vnstock_brief_pack.py --check trên máy chạy task")
     if limited > 0:
         return _result("llm_ledger", name, "warn",
                        msg + f" — chạm trần: {', '.join(sorted(hot))}",
@@ -1009,6 +1068,14 @@ def check_llm_ledger() -> dict:
                        msg + " — quá nửa call lỗi (không phải rate-limit)",
                        "python vnstock_llm_ledger.py --show rồi soi provider lỗi")
     return _result("llm_ledger", name, "ok", msg)
+
+
+def _any_claude_step() -> bool:
+    try:
+        import vnstock_claude_cli as _vcc
+        return any(_vcc.engine_for(s) == "claude" for s in _vcc.STEP_ENGINE_ENV)
+    except Exception:
+        return False
 
 
 def check_llm_keys() -> dict:
@@ -1897,6 +1964,20 @@ def check_ta_score() -> dict:
     return _result("ta_score", name, status, f"{msg} (tính {when})", fix)
 
 
+_VIETSTOCK_MAX_DAYS = 15         # chạy mỗi T7 ⇒ quá 15 ngày là hụt hai lượt liền
+
+
+def _vietstock_overdue_days() -> "int | None":
+    """Số ngày từ lượt cào tốt gần nhất khi ĐÃ quá hạn, không thì None. Chưa có file (vừa cập
+    nhật code) ⇒ None; có file mà chưa lần nào tốt ⇒ tính từ lượt đầu (`since`)."""
+    try:
+        run = json.loads((_META / "vietstock_run.json").read_text(encoding="utf-8"))
+        age = _age_days(run.get("last_good") or run.get("since"))
+    except (OSError, ValueError, AttributeError):
+        return None
+    return age if age is not None and age > _VIETSTOCK_MAX_DAYS else None
+
+
 def check_exdiv_source() -> dict:
     """Bộ chặn cờ "phân phối" GIẢ có data để chặn không, hay đang chạy chay?
 
@@ -1922,6 +2003,12 @@ def check_exdiv_source() -> dict:
         return _result("exdiv_source", name, "error",
                        f"không đọc được ({type(e).__name__}: {e})", "")
 
+    if st["total_cash"] and (late := _vietstock_overdue_days()) is not None:
+        return _result("exdiv_source", name, "warn",
+                       f"lượt cào Vietstock tốt gần nhất cách đây {late} ngày (chạy mỗi T7) — sổ "
+                       "có thể thiếu cổ tức mới, cờ \"phân phối\" giả lọt ra dashboard",
+                       "🖥️ DESKTOP: python run.py vietstock --bulk --register (GHI KHO, đừng chạy "
+                       "trong lúc phát 18:00); vẫn lỗi thì xem _meta/vietstock_run.json")
     if st["recent"]:
         return _result("exdiv_source", name, "ok",
                        f"sổ đăng ký trả {st['recent']} mã trong "

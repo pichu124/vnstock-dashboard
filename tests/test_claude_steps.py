@@ -215,7 +215,7 @@ def test_cli_engine_label_and_news_gate(monkeypatch):
     assert snt.cli_engine_label() is None
     monkeypatch.setenv("VNSTOCK_LLM_ENGINE", "claude")
     assert snt.cli_engine_label() == "Claude Code (CLI)"
-    src = inspect.getsource(runpy.cmd_news)
+    src = inspect.getsource(runpy._score_ticker_news)
     assert "available_provider() or _snt.cli_engine_label()" in src
 
 

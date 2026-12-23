@@ -28,6 +28,10 @@ import warnings
 from datetime import datetime, date, timedelta
 from pathlib import Path
 
+if __name__ == "__main__":                  # trước mọi import nặng: hỏng import cũng phải ra mã 2
+    from vnstock_ops_alerts import exit_2_on_crash
+    exit_2_on_crash()
+
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq

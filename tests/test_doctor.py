@@ -208,6 +208,34 @@ def test_market_news_counts_recent_and_analyzed(meta):
     assert "2 tin" in r["message"] and "(1 có tác động LLM)" in r["message"]
 
 
+def test_market_news_with_nothing_analyzed_warns_only_if_analysis_is_configured(meta, monkeypatch):
+    """23/12: 60 tin, 0 phân tích ⇒ brief mất khối tin mà badge ✅. Máy không có provider nào thì
+    0 là cấu hình, không réo."""
+    today = date.today().isoformat()
+
+    def cache(n, impact=""):
+        (meta / "market_news_cache.json").write_text(json.dumps({
+            "fetched_at": f"{today}T08:00:00",
+            "items": [{"_date_sort": today, "_impact": impact} for _ in range(n)]}), encoding="utf-8")
+        return doc.check_market_news()["status"]
+    monkeypatch.setattr(doc, "_news_analysis_on", lambda: True)
+    assert cache(60) == "warn" and cache(9) == "ok" and cache(60, "x") == "ok"
+    monkeypatch.setattr(doc, "_news_analysis_on", lambda: False)
+    assert cache(60) == "ok"
+
+
+def test_news_analysis_on_follows_keys_and_engine(monkeypatch):
+    import vnstock_sentiment as snt
+    monkeypatch.delenv("VNSTOCK_NEWS_ANALYZE_PAID", raising=False)
+    monkeypatch.setattr(snt, "available_provider", lambda: None)
+    assert doc._news_analysis_on() is False
+    monkeypatch.setenv("VNSTOCK_NEWS_ENGINE", "claude")
+    assert doc._news_analysis_on() is True
+    monkeypatch.delenv("VNSTOCK_NEWS_ENGINE")
+    monkeypatch.setattr(snt, "available_provider", lambda: "Gemini")
+    assert doc._news_analysis_on() is True
+
+
 def test_market_news_stale_fetch_warns(meta):
     old = (date.today() - timedelta(days=6)).isoformat()
     (meta / "market_news_cache.json").write_text(json.dumps(
@@ -785,6 +813,37 @@ def test_reach_brief_kill_switch_recorded_in_shared_marker():
     assert r["status"] == "ok" and "trên CFA-BINHLD-LT" in r["message"]
 
 
+def test_reach_evening_doctor_sees_briefs_missing_since_last_week():
+    """23/12: brief mất từ 15/12 mà badge ✅ cả 6 tối, vì cùng đêm không bao giờ xét brief đêm đó —
+    đúng, nhưng brief các phiên TRƯỚC thì đã xét được."""
+    for day in (16, 17, 18, 21, 22):
+        d = f"2026-12-{day}"
+        r = _reach(_upd(d, "19:00:00", covered_session=d), {"close": "2026-12-14"},
+                   datetime(2026, 12, day, 20, 40))
+        prev = doc._prev_trading_day(date(2026, 12, day)).isoformat()
+        assert r["status"] == "warn" and f"brief chiều {prev} CHƯA gửi" in r["message"]
+        assert (r["missing"], r["session"]) == ("brief", prev) and "run_daily.log" in r["fix"]
+    # chỉ đêm nay chưa có ⇒ vẫn không kết luận (U58)
+    r = _reach(_upd("2026-12-15", "19:00:00"), {"close": "2026-12-14"}, datetime(2026, 12, 15, 20, 40))
+    assert r["status"] == "ok"
+    # chưa từng có marker brief ⇒ không suy đoán
+    assert _reach(_upd("2026-12-15", "19:00:00"), None, datetime(2026, 12, 15, 20, 40))["status"] == "ok"
+
+
+def test_reach_morning_catchup_skips_are_not_missing_briefs():
+    """Chạy bù sáng thứ 3 không gửi brief thứ 2 là theo thiết kế: tối thứ 3 không được réo khi lượt
+    bù đã ghi `skipped`; chạy bù mà brief đứng từ tuần trước thì réo."""
+    tue_eve = _upd("2026-12-22", "19:00:00", covered_session="2026-12-22")
+    brief = {"close": "2026-12-18", "skipped": {"session": "2026-12-21", "machine": "PICHU",
+                                                "reason": "chạy bù sáng, không gửi brief cũ"}}
+    r = _reach(tue_eve, brief, datetime(2026, 12, 22, 20, 40))
+    assert r["status"] == "ok"
+    tue_morning = _upd("2026-12-22", "08:20:00", covered_session="2026-12-21")
+    assert _reach(tue_morning, {"close": "2026-12-18"}, datetime(2026, 12, 22, 9, 0))["status"] == "ok"
+    r = _reach(tue_morning, {"close": "2026-12-14"}, datetime(2026, 12, 22, 9, 0))
+    assert r["status"] == "warn" and "2026-12-18 CHƯA gửi" in r["message"]
+
+
 def test_reach_tz_aware_last_run_at_does_not_crash():
     """Mốc có tz quy về giờ VN (mọi mốc trong kho là giờ VN), không phải giờ
     máy đang chạy test: +07:00 giữ 21:05; Z là 04:05 hôm sau — cả hai đều
@@ -851,21 +910,33 @@ def test_write_status_records_machine(meta, monkeypatch):
 
 def test_brief_engine_verdict_four_states():
     v = doc.brief_engine_verdict
-    assert v({"close": "2026-09-30", "engine": "ladder"}, "ladder", [])["status"] == "ok"
-    assert v({"close": "2026-09-30", "engine": "ladder"}, "", [])["status"] == "ok"
-    r = v({"close": "2026-09-30", "engine": "claude", "agent": "Claude Code · opus-5-5"},
-          "claude", [{"ok": 1, "fail": 0}])
+    assert v({"close": "2026-09-30", "engine": "ladder"}, "ladder")["status"] == "ok"
+    assert v({"close": "2026-09-30", "engine": "ladder"}, "")["status"] == "ok"
+    claude = {"close": "2026-09-30", "engine": "claude", "agent": "Claude Code · opus-5-5"}
+    r = v(claude, "claude", {"ok": 1, "fail": 0}, date(2026, 10, 1))
     assert r["status"] == "ok" and "Claude Code · opus-5-5" in r["message"]
+    # hôm nay chết cả loạt mà marker còn nói phiên trước do Claude viết (23/12)
+    r = v(claude, "claude", {"ok": 0, "fail": 9, "last_error": "OAuth expired"}, date(2026, 10, 1))
+    assert r["status"] == "warn" and "OAuth expired" in r["message"] and "9 lượt" in r["message"]
+    assert v(claude, "claude", {"ok": 0, "fail": 9}, date(2026, 10, 1))["fix"]
+    assert v(claude, "claude", {"ok": 0, "fail": 1}, date(2026, 10, 1))["status"] == "ok"
+    # marker cũ không còn là bằng chứng; brief tắt có chủ ý thì không réo
+    assert v(claude, "claude", None, date(2026, 10, 5))["status"] == "ok"
+    r = v(claude, "claude", None, date(2026, 10, 21))
+    assert r["status"] == "warn" and "21 ngày" in r["message"]
+    off = {**claude, "skipped": {"session": "2026-10-20", "reason": "VNSTOCK_PIPELINE_BRIEF=0"}}
+    assert v(off, "claude", None, date(2026, 10, 21))["status"] == "ok"
     r = v({"close": "2026-09-30", "engine": "ladder", "agent": "Gemini 3.5 Flash",
-           "claude_error": "claude CLI quá 600s — bỏ"}, "claude", [{"ok": 0, "fail": 1}])
+           "claude_error": "claude CLI quá 600s — bỏ", "claude_fail_streak": 2},
+          "claude", {"ok": 24, "fail": 9})         # laptop chạy tốt không che được desktop
     assert r["status"] == "warn" and "quá 600s" in r["message"] and "--check" in r["fix"]
-    r = v({"close": "2026-09-30", "engine": "ladder", "claude_error": "x"}, "claude",
-          [{"ok": 0, "fail": 1}, {"ok": 0, "fail": 2}, {"ok": 0, "fail": 1}])
-    assert r["status"] == "error" and "3 ngày" in r["message"]
-    r = v({"close": "2026-09-30"}, "claude", [])          # marker cũ, chưa có engine
+    r = v({"close": "2026-09-30", "engine": "ladder", "claude_error": "x",
+           "claude_fail_streak": 3}, "claude", {"ok": 24, "fail": 9})
+    assert r["status"] == "error" and "3 phiên" in r["message"]
+    r = v({"close": "2026-09-30"}, "claude")              # marker cũ, chưa có engine
     assert r["status"] == "ok" and "chưa có brief nào" in r["message"]
-    assert v(None, "claude", [])["status"] == "ok"
-    assert v("rác", "claude", [{"ok": 0, "fail": 1}])["status"] == "ok"
+    assert v(None, "claude")["status"] == "ok"
+    assert v("rác", "claude", {"ok": 0, "fail": 1})["status"] == "ok"
 
 
 def test_check_brief_engine_reads_env_dotenv_marker_and_ledger(meta, monkeypatch):
@@ -875,12 +946,18 @@ def test_check_brief_engine_reads_env_dotenv_marker_and_ledger(meta, monkeypatch
     assert doc.check_brief_engine()["status"] == "ok"
     monkeypatch.setenv("VNSTOCK_LLM_ENGINE", "claude")
     (meta / "brief_push.json").write_text(json.dumps(
-        {"close": "2026-09-30", "engine": "ladder", "claude_error": "không thấy claude"}),
-        encoding="utf-8")
-    monkeypatch.setattr(_lg, "summary", lambda day=None: {
-        "day": day, "providers": {"ClaudeCode:claude-opus-5-5": {"ok": 0, "fail": 1}}})
+        {"close": "2026-09-30", "engine": "ladder", "claude_error": "không thấy claude",
+         "claude_fail_streak": 4}), encoding="utf-8")
     r = doc.check_brief_engine()
     assert r["status"] == "error" and "không thấy claude" in r["message"]
+    (meta / "brief_push.json").write_text(json.dumps(
+        {"close": date.today().isoformat(), "engine": "claude", "agent": "Claude"}), encoding="utf-8")
+    assert doc.check_brief_engine()["status"] == "ok"
+    monkeypatch.setattr(_lg, "summary", lambda day=None: {
+        "day": day, "providers": {"ClaudeCode:claude-opus-5-5": {"ok": 0, "fail": 4, "last_error": "401"},
+                                  "Gemini:x": {"ok": 30, "fail": 0}}})
+    r = doc.check_brief_engine()
+    assert r["status"] == "warn" and "401" in r["message"]
     monkeypatch.setenv("VNSTOCK_BRIEF_ENGINE", "ladder")   # riêng bước đè công tắc chung
     assert doc.check_brief_engine()["status"] == "ok"
     assert doc.check_brief_engine in doc.OFFLINE_CHECKS

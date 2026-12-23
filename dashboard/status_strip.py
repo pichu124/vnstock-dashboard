@@ -51,12 +51,30 @@ def _read(path: Path) -> dict | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _age(ran_at: str, now: datetime) -> str:
+def _days(ran_at: str, now: datetime) -> int | None:
     try:
-        d = (now - datetime.fromisoformat(ran_at)).days
+        return (now - datetime.fromisoformat(ran_at)).days
     except (TypeError, ValueError):
+        return None
+
+
+def _age(ran_at: str, now: datetime) -> str:
+    d = _days(ran_at, now)
+    if d is None:
         return "?"
     return f"{d}d trước" if d > 0 else "hôm nay"
+
+
+# Quá ngần này ngày thì "xanh" không còn nói gì về hôm nay: tests + doctor chạy mỗi tối T2–T6
+# (4 ngày đủ qua cuối tuần), ladder model chạy mỗi T7.
+_MAX_AGE_DAYS = {"Tests": 4, "Nguồn dữ liệu": 4, "Ladder model": 10}
+
+
+def _downgrade_if_old(item: dict, ran_at: str, now: datetime) -> dict:
+    d = _days(ran_at, now)
+    if item["level"] == "ok" and d is not None and d > _MAX_AGE_DAYS[item["name"]]:
+        return {**item, "level": "warn", "text": f"kết quả cũ {d} ngày · {item['text']}"}
+    return item
 
 
 def system_items(meta: Path = META, now: datetime | None = None) -> list[dict]:
@@ -72,7 +90,7 @@ def system_items(meta: Path = META, now: datetime | None = None) -> list[dict]:
             data = _read(meta / fname)
             if data is not None and not isinstance(data, dict):
                 raise ValueError(f"không phải object JSON ({type(data).__name__})")
-            items.append(build(data))
+            items.append(_downgrade_if_old(build(data), (data or {}).get("ran_at", ""), now))
         except Exception as e:  # noqa: BLE001 — badge phải sống dù file lạ cỡ nào
             items.append({"name": name, "level": "warn",
                           "text": f"không đọc được {fname}", "sub": type(e).__name__})

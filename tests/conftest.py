@@ -253,3 +253,17 @@ def _no_horizons_switch_from_dotenv(monkeypatch):
         if k.startswith(("VNSTOCK_HORIZON", "VNSTOCK_REGIME_NN", "VNSTOCK_ALLOC_")):
             monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VNSTOCK_HORIZONS", "0")
+
+
+@pytest.fixture(autouse=True)
+def _no_ops_alerts_anywhere(monkeypatch):
+    """Báo vận hành (`vnstock_ops_alerts`, 23/12): test chạy `cmd_all`/`cmd_news_alert` không được
+    gửi Telegram THẬT hay ghi doctor_status/baseline vào kho thật. Tắt cả họ `VNSTOCK_OPS_*` và
+    chặn đường gửi; test của module tự bật lại + hứng tin."""
+    import vnstock_ops_alerts as _ops
+
+    def _blocked(text):
+        raise AssertionError("test hermetic: không được gửi Telegram")
+    for env in _ops.ENVS:
+        monkeypatch.setenv(env, "0")
+    monkeypatch.setattr(_ops, "_default_send", _blocked)

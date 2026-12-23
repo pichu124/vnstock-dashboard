@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -69,6 +69,24 @@ def test_model_levels_map(tmp_path):
                                            "catalog": {"gone_in_use": ["x"]}})
     m = system_items(tmp_path, FRI)[2]
     assert m["level"] == "error" and "2 lỗi" in m["text"] and "1 đang dùng bị gỡ" in m["text"]
+
+
+@pytest.mark.parametrize("name,days,want", [
+    ("test_status.json", 4, "ok"), ("test_status.json", 5, "warn"),
+    ("doctor_status.json", 4, "ok"), ("doctor_status.json", 5, "warn"),
+    ("model_status.json", 10, "ok"), ("model_status.json", 11, "warn")])
+def test_an_old_green_result_is_no_longer_green(tmp_path, name, days, want):
+    """Pipeline chết 20 ngày mà chấm vẫn xanh "20d trước" (23/12)."""
+    _write(tmp_path, name, {"ran_at": (FRI - timedelta(days=days)).isoformat(), "worst": "ok",
+                            "level": "green", "passed": 9, "exit_code": 0, "counts": {"ok": 3}})
+    item = next(i for i in system_items(tmp_path, FRI) if i["level"] != "off")
+    assert item["level"] == want
+    assert (f"cũ {days} ngày" in item["text"]) is (want == "warn")
+
+
+def test_an_old_red_result_stays_red(tmp_path):
+    _write(tmp_path, "test_status.json", {"ran_at": "2026-10-01T08:00:00", "failed": 2})
+    assert system_items(tmp_path, FRI)[0]["level"] == "error"
 
 
 def test_index_change():

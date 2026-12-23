@@ -33,6 +33,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from datetime import date, datetime as _datetime, timedelta as _timedelta, time as _dt_time
 from pathlib import Path
 
@@ -269,6 +270,7 @@ def cmd_validate(args) -> int:
 
     total_in = total_out = total_dropped = 0
     failing_tickers: list[tuple[str, int]] = []
+    unchecked: list[str] = []
     for ticker_dir in sorted(prices_dir.glob("ticker=*")):
         ticker = ticker_dir.name.removeprefix("ticker=")
         frames = []
@@ -279,11 +281,16 @@ def cmd_validate(args) -> int:
                 continue
         if not frames:
             continue
-        df = pd.concat(frames, ignore_index=True)
-        # Contract requires ticker/year columns
-        year = pd.to_datetime(df["time"]).dt.year.astype("int16") if "year" not in df.columns else df["year"]
-        df = df.assign(ticker=ticker, year=year)
-        _, report = validate_ohlcv(df, drop_invalid=True)
+        try:
+            df = pd.concat(frames, ignore_index=True)
+            # Contract requires ticker/year columns
+            year = pd.to_datetime(df["time"]).dt.year.astype("int16") if "year" not in df.columns else df["year"]
+            df = df.assign(ticker=ticker, year=year)
+            _, report = validate_ohlcv(df, drop_invalid=True)
+        except Exception as e:      # một mã hỏng = cảnh báo, không chặn cả pipeline (brief) ở cửa này
+            unchecked.append(ticker)
+            print(f"[validate] ❌ {ticker}: không kiểm được — {type(e).__name__}: {str(e)[:120]}")
+            continue
         total_in += report["rows_in"]
         total_out += report["rows_out"]
         total_dropped += report["dropped"]
@@ -292,12 +299,13 @@ def cmd_validate(args) -> int:
 
     print(f"[validate] {total_in:,} rows → {total_out:,} valid "
           f"({total_dropped:,} invalid)")
+    if unchecked and not total_in:
+        return 2                    # không mã nào kiểm được: kho hoặc code hỏng thật
     if failing_tickers:
         print(f"[validate] {len(failing_tickers)} ticker(s) with invalid rows:")
         for t, n in sorted(failing_tickers, key=lambda x: -x[1])[:20]:
             print(f"  {t}: {n}")
-        return 1
-    return 0
+    return 1 if failing_tickers or unchecked else 0
 
 
 def _audit_llm_context(days_checked: int) -> str:
@@ -659,7 +667,11 @@ def cmd_vietstock(args) -> int:
                 for idx, chunk in enumerate(chunks)
             }
             for fut in as_completed(futures):
-                w_ok, w_empty, w_fail = fut.result()
+                try:
+                    w_ok, w_empty, w_fail = fut.result()
+                except Exception as e:      # cả luồng chết (không dựng được phiên) = chunk đó lỗi
+                    print(f"[vietstock] ❌ luồng {futures[fut]}: {type(e).__name__}: {e}")
+                    w_ok, w_empty, w_fail = 0, 0, len(chunks[futures[fut]])
                 ok += w_ok
                 empty += w_empty
                 fail += w_fail
@@ -667,10 +679,35 @@ def cmd_vietstock(args) -> int:
                 print(f"  progress: {done}/{len(tickers)} ok={ok} empty={empty} fail={fail}")
 
         print(f"[vietstock] done: ok={ok} empty={empty} fail={fail}")
-        return 0
+        good = ok > 0 and fail <= 0.2 * len(tickers)
+        if args.register and not args.limit:
+            _note_vietstock_run(warehouse, ok, empty, fail, good)
+        if not good:
+            print("[vietstock] ⚠️ lượt này coi như HỎNG (không mã nào có dữ liệu hoặc lỗi > 20%)")
+        return 0 if good else 1
 
     print("[vietstock] specify --ticker or --bulk", file=sys.stderr)
     return 2
+
+
+def _note_vietstock_run(warehouse: Path, ok: int, empty: int, fail: int, good: bool) -> None:
+    """Sổ lượt cào tuần `_meta/vietstock_run.json` — `check_exdiv_source` đọc `last_good`
+    (chưa lần nào tốt thì `since` = lượt đầu có sổ)."""
+    path = warehouse / "_meta" / "vietstock_run.json"
+    now = _datetime.now().isoformat(timespec="seconds")
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = {}
+    out = {"ran_at": now, "ok": ok, "empty": empty, "fail": fail,
+           "since": old.get("since") or now}
+    if good or old.get("last_good"):
+        out["last_good"] = now if good else old["last_good"]
+    try:
+        from vnstock_parquet_io import write_json_atomic
+        write_json_atomic(out, path)
+    except OSError as e:
+        print(f"[vietstock] ⚠️ không ghi được {path.name}: {e}")
 
 
 def cmd_fix_units(args) -> int:
@@ -784,6 +821,8 @@ def cmd_test(args) -> int:
             "tests/test_debate.py",
             "tests/test_strategy_validation.py",
             "tests/test_costs_sizing.py",
+            "tests/test_strategy_fills.py",  # luật khớp lệnh: backtest = lệnh thật
+            "tests/test_strategy_scan.py",
             "tests/test_stance_track.py",
             "tests/test_preset_score.py",
             "tests/test_candle_patterns.py",
@@ -899,6 +938,8 @@ def cmd_test(args) -> int:
             "tests/test_memory_cli.py",
             "tests/test_brief_agent_config.py",
             "tests/test_atomic_writes.py",
+            "tests/test_health.py",
+            "tests/test_unreadable_store_atomic.py",  # file kho khoá/hỏng ⇒ không ghi đè như file trống (23/12)
             "tests/test_dashboard.py",
             "tests/test_dashboard_branches.py",
             "tests/test_brief_split.py",
@@ -915,6 +956,7 @@ def cmd_test(args) -> int:
             "tests/test_theme_tokens.py",     # màu/chữ một nguồn + ngân sách hex chỉ giảm (giao diện P1)
             "tests/test_pages_registry.py",   # sổ trang st.navigation 5 nhóm (giao diện P2)
             "tests/test_status_strip.py",     # thanh trạng thái: phiên, gộp 3 badge (giao diện P2)
+            "tests/test_ops_alerts.py",       # báo Telegram khi vận hành hỏng (23/12)
             "tests/test_streamlit_api_compat.py",  # tham số st.* có thật ở bản ghim (vết wrap=False, P5)
             "tests/test_portfolio_tab.py",
             "tests/test_screener_tab.py",
@@ -1294,6 +1336,9 @@ def cmd_telegram(args) -> int:
                 print(f"[telegram] → chép id (cả dấu -) của group vào {env} trong .env")
         elif action == "morning":
             resp = _tg.push_morning_brief()
+            if resp.get("no_brief"):
+                print("[telegram] ⚠️ không có brief sáng — chỉ gửi được thông báo")
+                return 1
             print(f"[telegram] morning brief sent — message_id={resp.get('result',{}).get('message_id')}")
         elif action == "close":
             # VẾT 19/08 — cửa gửi này GHI marker nhưng KHÔNG ĐỌC nó, và cũng
@@ -1313,6 +1358,10 @@ def cmd_telegram(args) -> int:
             if not ok:
                 print(f"[telegram] ⚠️ --force: bỏ qua cửa gác ({why})")
             resp, engine = _send_close_brief(args)
+            if resp.get("no_brief"):
+                print("[telegram] ⚠️ không có brief — chỉ gửi được thông báo, chưa đóng dấu "
+                      "phiên: chạy lại được")
+                return 1
             print(f"[telegram] close brief sent — message_id="
                   f"{resp.get('result',{}).get('message_id')} · engine={engine}")
             # Lệnh tay cũng tính "phiên này đã có brief" — pipeline chạy
@@ -1354,6 +1403,33 @@ def cmd_news(args) -> int:
     except Exception:
         pass
 
+    # Tin theo mã hỏng/rỗng không được kéo theo tin thị trường: thế hệ 6 luôn trả 0 tin theo mã,
+    # bản cũ `return` ở đó nên RSS không bao giờ được làm mới trong pipeline.
+    rc = 0
+    try:
+        _score_ticker_news(args, _news, _snt)
+    except Exception as e:
+        print(f"[news] ⚠ tin theo mã lỗi: {type(e).__name__}: {e}")
+        rc = 1
+
+    # Broad economic/political news via RSS (market-moving macro/geopolitics) —
+    # separate from the per-ticker news above. Best-effort; the brief's
+    # "📰 Tin kinh tế/chính trị" block + LLM impact read this cache.
+    if not getattr(args, "no_refresh", False):
+        try:
+            import vnstock_news_feeds as _nf
+            items = _nf.refresh(analyze=not getattr(args, "no_score", False))
+            n_an = sum(1 for it in items if it.get("_impact"))
+            print(f"[news] market feeds (RSS): {len(items)} tin liên quan, "
+                  f"{n_an} đã phân tích tác động")
+        except Exception as e:
+            print(f"[news] market feeds skipped: {type(e).__name__}: {e}")
+            rc = 1
+    return rc
+
+
+def _score_ticker_news(args, _news, _snt) -> None:
+    """Tin theo mã: làm mới cache → chấm sentiment → in tổng hợp 7 ngày."""
     # 1. Refresh (or load) news
     if getattr(args, "no_refresh", False):
         news = _news.load_news_cache()
@@ -1365,18 +1441,18 @@ def cmd_news(args) -> int:
 
     if not news:
         print("[news] no articles — nothing to score")
-        return 0
+        return
 
     # 2. Score sentiment
     if getattr(args, "no_score", False):
         print("[news] skip scoring (--no-score)")
-        return 0
+        return
 
     provider = _snt.available_provider() or _snt.cli_engine_label()
     if not provider:
         print("[news] ⚠ chưa có provider key (GEMINI/GROQ) và engine Claude chưa bật "
               "(VNSTOCK_NEWS_ENGINE/VNSTOCK_LLM_ENGINE=claude) — bỏ qua chấm điểm")
-        return 0
+        return
 
     before = _snt.scored_count(news)
     print(f"[news] scoring sentiment via {provider}… ({before}/{len(news)} đã có)")
@@ -1391,20 +1467,6 @@ def cmd_news(args) -> int:
         print(f"[news] tâm lý 7N: {agg['pos_pct']:.0f}% tích cực / "
               f"{agg['neg_pct']:.0f}% tiêu cực "
               f"(net {agg['net_pct']:+.0f}, {agg['total']} tin)")
-
-    # 4. Broad economic/political news via RSS (market-moving macro/geopolitics) —
-    #    separate from the per-ticker news above. Best-effort; the brief's
-    #    "📰 Tin kinh tế/chính trị" block + LLM impact read this cache.
-    if not getattr(args, "no_refresh", False):
-        try:
-            import vnstock_news_feeds as _nf
-            items = _nf.refresh(analyze=not getattr(args, "no_score", False))
-            n_an = sum(1 for it in items if it.get("_impact"))
-            print(f"[news] market feeds (RSS): {len(items)} tin liên quan, "
-                  f"{n_an} đã phân tích tác động")
-        except Exception as e:
-            print(f"[news] market feeds skipped: {type(e).__name__}: {e}")
-    return 0
 
 
 def cmd_news_alert(args) -> int:
@@ -1436,6 +1498,11 @@ def cmd_news_alert(args) -> int:
                  sources=_na.enabled_sources(only) if only else None)
     if not getattr(args, "dry_run", False) and not only:
         _assets_hourly()                    # kho tài sản theo giờ (U82) — không đổi rc của tin
+        try:                                # đêm qua sync/brief có tới kho chung không (23/12)
+            import vnstock_ops_alerts as _ops
+            _ops.run_watchdog(REPO_ROOT / getattr(args, "warehouse", "data_warehouse") / "_meta")
+        except Exception as e:
+            print(f"[ops-alert] ⚠ đèn canh lỗi: {type(e).__name__}: {e}")
     return rc
 
 
@@ -1559,9 +1626,20 @@ def _write_close_marker(args, engine: "str | None" = None,
     import os as _os
     marker = _brief_push_marker(args)
     try:
+        old = json.loads(marker.read_text(encoding="utf-8"))
+        old = old if isinstance(old, dict) else {}
+    except (OSError, ValueError):
+        old = {}
+    try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         tmp = marker.with_suffix(f".{_os.getpid()}.tmp")
         payload = {"close": _close_session_date(_datetime.now()).isoformat()}
+        # Số PHIÊN liền brief rơi về ladder vì Claude lỗi (doctor đỏ ở 3). Đếm ở đây chứ không
+        # ở sổ LLM: sổ đó gộp cả lượt của laptop.
+        if engine == "ladder" and note:
+            streak = int(old.get("claude_fail_streak") or 0)
+            payload["claude_fail_streak"] = (max(streak, 1) if old.get("close") == payload["close"]
+                                             else streak + 1)
         if engine:
             payload["engine"] = engine
         if agent:
@@ -1710,6 +1788,7 @@ def cmd_brief(args) -> int:
                                  started=getattr(args, "pipeline_started", None))
     if not ok and not getattr(args, "force", False):
         print(f"[brief] bỏ qua: {why}")
+        _note_catchup_skip(args, marker)
         if getattr(args, "from_file", None):
             print("[brief]   (đường B: cố ý gửi trùng/gửi lại thì thêm --force)")
         return 0
@@ -1719,17 +1798,43 @@ def cmd_brief(args) -> int:
         print(f"[brief] ⚠️ --force: bỏ qua cửa gác ({why})")
     try:
         resp, engine = _send_close_brief(args)
+        if (resp or {}).get("no_brief"):
+            print("[brief] ❌ không agent nào viết được brief — đã gửi thông báo, chưa đóng dấu "
+                  "phiên: chạy lại `python run.py brief` là gửi được")
+            return 1
         mid = (resp or {}).get("result", {}).get("message_id")
         print(f"[brief] close brief sent — message_id={mid} · engine={engine}"
               f" · agent={getattr(args, 'brief_agent', None) or '?'}")
     except Exception as e:
         print(f"[brief] ❌ {type(e).__name__}: {str(e)[:160]}")
+        import traceback
+        traceback.print_exc()
+        args.brief_crash = e                # cmd_all báo cuối phát — không thì tối đó im lặng
         return 1
     _write_close_marker(args, engine=engine,
                         agent=getattr(args, "brief_agent", None),
                         note=getattr(args, "claude_error", None))
     _mark_brief_sent(args)
     return 0
+
+
+def _note_catchup_skip(args, marker: Path) -> None:
+    """Pipeline chạy bù buổi sáng không gửi brief của phiên trước (theo thiết kế) — ghi vào marker
+    chung để doctor/đèn canh không kể nó là "brief mất"."""
+    now = _datetime.now()
+    # --no-sync = nút "Cập nhật còn lại" bấm tay, không phải chạy bù: ghi ở đây sẽ xoá dấu vết
+    # brief tối qua mất thật.
+    if (getattr(args, "pipeline_started", None) is None or getattr(args, "no_sync", False)
+            or now.weekday() >= 5
+            or now.time() >= _CLOSE_CUTOFF):
+        return
+    try:
+        if json.loads(marker.read_text(encoding="utf-8")).get("close") \
+                == _close_session_date(now).isoformat():
+            return
+    except (OSError, ValueError, AttributeError):
+        pass
+    _note_brief_skipped(args, "chạy bù sáng, không gửi brief cũ")
 
 
 def _mark_brief_sent(args) -> None:
@@ -1772,7 +1877,8 @@ def _send_close_brief(args) -> "tuple[dict, str]":
         if resp is not None:
             return resp, "claude"
         print("[brief] ↩ rơi về ladder agent free")
-    resp = _tg.push_close_brief()
+    err = getattr(args, "claude_error", None)
+    resp = _tg.push_close_brief(**({"claude_error": err} if err else {}))
     args.brief_agent = getattr(_tg, "LAST_BRIEF_AGENT", None)
     args.brief_id = getattr(_tg, "LAST_BRIEF_ID", None)
     return resp, "ladder"
@@ -1797,10 +1903,16 @@ def _close_brief_via_claude(args) -> "dict | None":
     if err or not text:
         args.claude_error = err or "CLI trả rỗng"
         return None
-    _bp.write_raw(text, wh)                       # chữ thô — /brief-review so với bản sau guard
     model = info.get("model") or _bp.cli_model()
     label = _bp.engine_label(model)
-    fin = _bp.finalize_brief(text, pack, agent_name=label, model=model)
+    try:
+        _bp.write_raw(text, wh)                   # chữ thô — /brief-review so với bản sau guard
+        fin = _bp.finalize_brief(text, pack, agent_name=label, model=model)
+    except Exception as e:                        # noqa: BLE001 — ladder vẫn viết được brief
+        traceback.print_exc()
+        args.claude_error = f"hậu kỳ: {type(e).__name__}: {str(e)[:120]}"
+        print(f"[brief] ⏱ claude-cli: ❌ {args.claude_error}")
+        return None
     for w in fin.get("warnings") or []:
         print(f"[brief]   ⚠️ {w}")
     print(f"[brief] guard: Δ{fin.get('guard_delta', 0):+,} ký tự · "
@@ -1809,7 +1921,10 @@ def _close_brief_via_claude(args) -> "dict | None":
         args.claude_error = "guard dọn sạch thân brief"
         print("[brief] ⏱ claude-cli: ❌ guard dọn sạch thân brief")
         return None
-    _bp.write_final(fin["text"], wh)              # gửi lại bằng --from-file nếu Telegram lỗi
+    try:
+        _bp.write_final(fin["text"], wh)          # gửi lại bằng --from-file nếu Telegram lỗi
+    except OSError as e:
+        print(f"[brief]   ⚠️ không lưu được bản cuối: {e}")
     args.brief_agent = label
     args.brief_id = fin.get("brief_id")
     return _tg.push_close_brief(ai_block=fin["text"], engine=label)
@@ -1895,6 +2010,54 @@ def _audit_llm_enabled(args) -> bool:
         not in ("0", "false", "off")
 
 
+# Bước nổ ngoại lệ ở đây thì DỪNG (kho hoặc code không tin được); bước khác chỉ là cảnh báo để
+# brief vẫn đi.
+_GATE_STEPS = ("sync", "validate", "test")
+
+
+def _claude_preflight(args, names: "list[str]") -> "tuple[bool, bool]":
+    """(Claude đang chết, đã báo) — chỉ xét khi lượt này có brief và brief cấu hình bằng Claude."""
+    try:
+        import vnstock_ops_alerts as _ops
+        if "brief" not in names or _brief_engine(args) != "claude" \
+                or (os.environ.get("VNSTOCK_PIPELINE_BRIEF") or "1").strip().lower() in _BRIEF_OFF:
+            return False, False
+        return _ops.claude_preflight()
+    except Exception as e:
+        print(f"[ops-alert] ⚠ probe Claude đầu phát lỗi: {type(e).__name__}: {e}")
+        return False, False
+
+
+def _on_hard_stop(args, step: str, rc: int, crash, skipped: "list[str]") -> None:
+    """Pipeline dừng giữa chừng: báo Telegram rồi khám doctor (bước doctor của chuỗi không tới
+    lượt) — trước 23/12 chỉ có một dòng trong log và badge giữ màu xanh hôm trước."""
+    try:
+        import vnstock_ops_alerts as _ops
+        if not _ops.enabled(_ops.ENV_STOP):
+            return
+        _ops.notify_stop(step, rc, crash, skipped)
+        cmd_doctor(args)
+    except Exception as e:
+        print(f"[ops-alert] ⚠ báo dừng lỗi: {type(e).__name__}: {e}")
+
+
+def _nightly_doctor_alert(args, crashed: "list[tuple[str, BaseException]]",
+                          claude_told: bool) -> None:
+    """Cuối phát: khám lại (bản bước 13 chụp TRƯỚC brief) và chỉ báo mục mới xấu đi. Nút
+    "Cập nhật còn lại" (--no-sync) chạy giữa ngày nên không tính là một đêm."""
+    try:
+        import vnstock_ops_alerts as _ops
+        if getattr(args, "no_sync", False) or not _ops.enabled(_ops.ENV_DOCTOR):
+            return
+        import vnstock_doctor as _doc
+        results = _doc.run_checks()
+        _doc.write_status(results, "offline")
+        _ops.run_doctor_diff(results + [_ops.step_crash_result(n, e) for n, e in crashed],
+                             _doc._META, now=args.pipeline_started, claude_told=claude_told)
+    except Exception as e:
+        print(f"[ops-alert] ⚠ khám cuối phát lỗi: {type(e).__name__}: {e}")
+
+
 def cmd_all(args) -> int:
     """sync → validate → screener → news → foreign-flow → macro → allocation
     → test → audit → train → reflection → doctor → brief (đẩy brief chiều
@@ -1916,10 +2079,27 @@ def cmd_all(args) -> int:
     # Sáng sau: Select-String -Path run_daily.log -Pattern "⏱" — quyết
     # bỏ/sửa ② bằng SỐ ĐO máy thật thay vì đoán (luật quyết ở checklist ②).
     durations: list[tuple[str, float]] = []
-    for name, fn in steps:
+    crashed: "list[tuple[str, BaseException]]" = []
+    names = [n for n, _ in steps]
+    claude_dead, claude_told = _claude_preflight(args, names)
+    for i, (name, fn) in enumerate(steps):
         print(f"\n=== run.py all :: {name} ===")
+        if name == "brief" and claude_dead:
+            from vnstock_ops_alerts import refresh_claude_token
+            refresh_claude_token()
         _t0 = _time.time()
-        rc = fn(args)
+        crash = None
+        try:
+            rc = fn(args)
+        except KeyboardInterrupt:
+            raise
+        except BaseException as e:  # noqa: BLE001 — cả SystemExit lẫn PanicException của gói native
+            traceback.print_exc()
+            crash = e
+            rc = 2 if name in _GATE_STEPS else 1
+            crashed.append((name, e))
+        if name == "brief" and getattr(args, "brief_crash", None) is not None:
+            crashed.append((name, args.brief_crash))
         durations.append((name, _time.time() - _t0))
         print(f"[run.py] ⏱ {name}: {durations[-1][1]:,.1f}s")
         # `rc == 2` (bản cũ) để LỌT mọi mã thoát khác: pytest 3/4/5, mã âm khi
@@ -1928,10 +2108,12 @@ def cmd_all(args) -> int:
         if rc not in (0, 1):
             print(f"[run.py] {name} returned hard failure (rc={rc}) → stopping")
             print(_format_step_summary(durations))
+            _on_hard_stop(args, name, rc, crash, names[i + 1:])
             return 2
         if rc == 1:
             print(f"[run.py] {name} returned warnings → continuing")
     print("\n" + _format_step_summary(durations))
+    _nightly_doctor_alert(args, crashed, claude_told)
     return 0
 
 
