@@ -148,14 +148,15 @@ class _Rerun(Exception):
 
 
 def _render_clicking(monkeypatch, warehouse: Path, click: str = "pf_add",
-                     confirm_clear: bool = False):
+                     confirm_clear: bool = False, ticker: str = "VCB", qty: int = 100,
+                     price: float = 25_000.0):
     from tests.test_tab_render_smoke import _fake_streamlit
     st = _fake_streamlit()
     st.button = lambda label, key=None, **k: key == click and not k.get("disabled")
     st.checkbox = lambda label, key=None, **k: confirm_clear and key == "pf_clear_confirm"
-    st.text_input = lambda label, **k: "VCB" if k.get("key") == "pf_ticker" else ""
+    st.text_input = lambda label, **k: ticker if k.get("key") == "pf_ticker" else ""
     st.number_input = lambda label, min_value=0, max_value=None, value=0, **k: (
-        25_000.0 if k.get("key") == "pf_price" else value)
+        {"pf_price": price, "pf_qty": qty}.get(k.get("key"), value))
 
     def _rerun():
         raise _Rerun
@@ -681,3 +682,160 @@ def test_sector_failure_is_one_sentence_details_only_in_diag(tmp_path: Path, mon
     assert len(sector) == 1, captions
     assert (sector[0] != "Chưa dựng được phân bổ theo ngành.") is diag
     assert sector[0].startswith("Chưa dựng được phân bổ theo ngành. Chi tiết: ") is diag
+
+
+# ── Sự kiện quyền sau ngày mua: kho đã chia giá, số lượng trong sổ thì chưa ──
+
+_BONUS = "Phát hành cổ phiếu - Cổ phiếu thưởng tỉ lệ 50.0%"
+_CASH = "Trả cổ tức năm 2025 bằng tiền, 1,000 đồng/CP"
+
+
+def _render_with_events(monkeypatch, warehouse: Path, positions, events, day="2026-12-22"):
+    """Vẽ tab với giá live 52,000 ngày `day`; trả (st.warning, st.caption, {mã: [ô]} theo lô)."""
+    import re
+
+    import vnstock_events as ev
+    from tests.test_tab_render_smoke import _fake_streamlit
+    from dashboard.portfolio_tab import _save_portfolio, render_portfolio_tab
+    _save_portfolio(warehouse, [{"ticker": t, "quantity": 100, "buy_price": 78_000, "buy_date": d}
+                                for t, d in positions])
+    (warehouse / "_live").mkdir()
+    for t, _ in positions:
+        (warehouse / "_live" / f"quote_{t}.json").write_text(
+            json.dumps({"price": 52_000, "time": f"{day}T14:45:00"}))
+    if events:
+        (ev._META / ev._LEDGER_NAME).write_text(json.dumps({"events": [        # tmp (conftest)
+            {"ticker": t, "ex_date": d, "title": ti} for t, d, ti in events]}), encoding="utf-8")
+    st = _fake_streamlit()
+    monkeypatch.setitem(sys.modules, "streamlit", st)
+    render_portfolio_tab(warehouse)
+    html = " ".join(str(c.args[0]) for c in st.markdown.call_args_list if c.args)
+    rows = [re.findall(r"<td[^>]*>(.*?)</td>", r)
+            for r in re.findall(r"<tr[^>]*>(.*?)</tr>", html) if "<td" in r]
+    return ([str(c.args[0]) for c in st.warning.call_args_list],
+            [str(c.args[0]) for c in st.caption.call_args_list], rows)
+
+
+def test_stock_dividend_after_buy_date_warns_once_and_marks_the_row(tmp_path: Path, monkeypatch):
+    """GMD 100 cp @78,000, thưởng 50% ngày 07/10 ⇒ kho chia 1,5: hiện −33% trong khi hoà vốn.
+    Lô mua SAU ngày GDKHQ thì số lượng/giá vốn đã đúng cơ sở mới ⇒ không đánh dấu."""
+    warns, _, rows = _render_with_events(
+        monkeypatch, tmp_path,
+        [("GMD", "2026-09-23"), ("GMD", "2026-10-07"), ("FPT", "2026-09-23")],
+        [("GMD", "2026-10-07", _BONUS), ("VNM", "2026-10-07", _BONUS)])
+    warns = [w for w in warns if "sự kiện quyền" in w]
+    assert len(warns) == 1
+    assert "GMD (07/10)" in warns[0] and "FPT" not in warns[0] and "VNM" not in warns[0]
+    assert "số lượng/giá vốn chưa quy đổi, lãi/lỗ có thể sai" in warns[0]
+    pct = {(r[0], r[8]): r[7] for r in rows}
+    assert pct == {("GMD", "2026-09-23"): "⚠ -33.33%", ("GMD", "2026-10-07"): "-33.33%",
+                   ("FPT", "2026-09-23"): "-33.33%"}
+
+
+def test_event_after_the_price_date_does_not_warn(tmp_path: Path, monkeypatch):
+    """Giá đang dùng còn TRƯỚC ngày GDKHQ (quote/kho đứng) ⇒ cùng cơ sở với giá vốn."""
+    warns, _, rows = _render_with_events(monkeypatch, tmp_path, [("GMD", "2026-09-23")],
+                                         [("GMD", "2026-10-07", _BONUS)], day="2026-10-06")
+    assert not [w for w in warns if "quyền" in w] and rows[0][7] == "-33.33%"
+
+
+def test_cash_dividend_is_a_separate_note_not_a_wrong_quantity_warning(tmp_path: Path, monkeypatch):
+    """Cổ tức tiền: số lượng/giá vốn vẫn đúng, chỉ thiếu phần tiền đã nhận."""
+    warns, caps, rows = _render_with_events(monkeypatch, tmp_path, [("FPT", "2026-09-23")],
+                                            [("FPT", "2026-11-05", _CASH)])
+    assert not [w for w in warns if "quyền" in w] and rows[0][7] == "-33.33%"
+    notes = [c for c in caps if "cổ tức tiền mặt" in c]
+    assert len(notes) == 1 and "FPT (05/11)" in notes[0] and "chưa cộng" in notes[0]
+
+
+@pytest.mark.parametrize("ledger", [None, "{hỏng"])
+def test_missing_or_corrupt_event_ledger_is_silent(tmp_path: Path, monkeypatch, ledger):
+    import vnstock_events as ev
+    if ledger is not None:
+        (ev._META / ev._LEDGER_NAME).write_text(ledger, encoding="utf-8")
+    warns, _, rows = _render_with_events(monkeypatch, tmp_path, [("GMD", "2026-09-23")], [])
+    assert not [w for w in warns if "quyền" in w] and rows[0][7] == "-33.33%"
+
+
+# ── Nút "✅ Thêm": thiếu ô / lệch đơn vị giá phải nói ra ─────────────────────
+
+def _warned(st) -> list[str]:
+    return [str(c.args[0]) for c in st.warning.call_args_list if c.args]
+
+
+@pytest.mark.parametrize("fields, missing, filled", [
+    ({"ticker": ""}, ["mã"], ["số lượng", "giá mua"]),
+    ({"price": 0.0}, ["giá mua"], ["mã", "số lượng"]),
+    ({"qty": 0, "ticker": " "}, ["mã", "số lượng"], ["giá mua"]),
+])
+def test_add_says_which_field_is_missing(tmp_path: Path, monkeypatch, fields, missing, filled):
+    """Bấm "✅ Thêm" khi còn ô trống từng im lặng — user tưởng đã lưu."""
+    from dashboard.portfolio_tab import _portfolio_path
+    st = _render_clicking(monkeypatch, tmp_path, **fields)
+    assert not _portfolio_path(tmp_path).exists()
+    (msg,) = _warned(st)
+    assert all(m in msg for m in missing) and not any(f in msg for f in filled), msg
+
+
+def _store(warehouse: Path, ticker: str, closes: list) -> None:
+    import pandas as pd
+    days = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=len(closes))
+    for year, idx in pd.Series(range(len(days))).groupby(days.year):
+        d = warehouse / "prices" / f"ticker={ticker}" / f"year={year}"
+        d.mkdir(parents=True)
+        c = [closes[i] for i in idx]
+        pd.DataFrame({"time": days[idx], "open": c, "high": c, "low": c, "close": c,
+                      "volume": 1_000.0}).to_parquet(d / "prices.parquet", index=False)
+
+
+@needs("pyarrow")
+@pytest.mark.parametrize("closes, price, hint", [
+    ([25.0] * 30, 25.5, "25,500"),                    # gõ nghìn đồng vào ô đồng
+    ([25_000.0] * 30, 25.5, "25,500"),                # kho còn lưu VND thô
+    ([25.0] * 30, 25_500_000.0, "25,500"),
+    ([0.7] * 30, 0.8, "800"),                         # mã 700đ: không có sàn cứng 1.000đ
+])
+def test_add_refuses_price_in_the_wrong_unit(tmp_path: Path, monkeypatch, closes, price, hint):
+    """25.5 ở ô tính bằng ĐỒNG lưu xong thành vị thế lãi +99,900% ⇒ không lưu, gợi ý giá đúng."""
+    from dashboard.portfolio_tab import _portfolio_path
+    _store(tmp_path, "VCB", closes)
+    st = _render_clicking(monkeypatch, tmp_path, price=price)
+    assert not _portfolio_path(tmp_path).exists()
+    (msg,) = _warned(st)
+    assert hint in msg and "chưa lưu" in msg.lower(), msg
+
+
+@needs("pyarrow")
+@pytest.mark.parametrize("closes, price", [
+    ([25.0] * 30, 25_500.0), ([25_000.0] * 30, 25_500.0), ([0.7] * 30, 800.0),
+    ([25.0] * 30, 4_000.0),                           # giá vốn cũ thấp hơn 6 lần vẫn hợp lệ
+    ([450.0] * 15 + [660.0] * 15, 655_000.0),         # HLB: giá THẬT trên 500 nghìn
+])
+def test_add_saves_a_price_in_dong(tmp_path: Path, monkeypatch, closes, price):
+    from dashboard.portfolio_tab import _load_portfolio
+    _store(tmp_path, "VCB", closes)
+    st = _render_clicking(monkeypatch, tmp_path, price=price)
+    assert [p["buy_price"] for p in _load_portfolio(tmp_path)] == [price]
+    assert _warned(st) == []
+
+
+def test_position_table_styles_survive_an_html_parser(tmp_path: Path, monkeypatch):
+    """`font-family:'IBM Plex Mono'` trong `style='…'` đóng thuộc tính giữa chừng ⇒ ô mất
+    màu lãi/lỗ và căn phải (chỉ thấy khi trình duyệt phân tích HTML, không thấy trong chuỗi)."""
+    from html.parser import HTMLParser
+
+    from dashboard.theme import TOKENS
+    cells: list[tuple[str, dict]] = []
+
+    class _P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            if tag in ("td", "th"):
+                cells.append((tag, dict(attrs)))
+
+    st_warns, _, rows = _render_with_events(monkeypatch, tmp_path, [("FPT", "2026-09-23")], [])
+    html = " ".join(str(c.args[0]) for c in sys.modules["streamlit"].markdown.call_args_list
+                    if c.args)
+    _P().feed(html)
+    assert len(cells) == 18 and all(set(a) == {"style"} for _, a in cells), cells
+    pnl = cells[9 + 6][1]["style"]
+    assert "text-align:right" in pnl and f"color:{TOKENS['down']}" in pnl

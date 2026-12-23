@@ -105,7 +105,7 @@ st.set_page_config(
     page_title="VnStock Dashboard",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",       # máy tính mở sẵn, điện thoại thu gọn
 )
 
 # Bảng màu theo chế độ sáng/tối của LƯỢT NÀY (P4 giao diện) — phải trước mọi chỗ vẽ.
@@ -664,6 +664,12 @@ PRESET_ICONS = {
     "golden_cross":  "✨",
     "volume_surge":  "💥",
     "strong_uptrend":"📈",
+    "value":         "💎",
+    "candle_bull":   "🐂",
+    "candle_bear":   "🐻",
+    "crsi_oversold": "🔵",
+    "double_bottom": "〰️",
+    "ha_trend":      "🟩",
 }
 
 # ── CSS ───────────────────────────────────────────────────────────────────────
@@ -783,7 +789,7 @@ def get_all_tickers() -> list:
 # Technical Analysis (pure pandas)
 # ═════════════════════════════════════════════════════════════════════════════
 
-from dashboard.chart_indicators import compute_indicators  # noqa: E402,F401
+from dashboard.chart_indicators import RSI_PERIOD, compute_indicators  # noqa: E402,F401
 
 
 
@@ -831,11 +837,16 @@ def get_tech_signals(df: pd.DataFrame) -> dict:
 
     bb_up = float(lat["bb_up"]) if not np.isnan(lat["bb_up"]) else None
     bb_lo = float(lat["bb_lo"]) if not np.isnan(lat["bb_lo"]) else None
-    if bb_up and bb_lo:
+    if bb_up and bb_lo and bb_up > bb_lo:       # giá đứng im ⇒ hai dải trùng nhau
         bb_sig = "SELL" if price >= bb_up else ("BUY" if price <= bb_lo else "NEUTRAL")
         bb_pct = round((price - bb_lo) / (bb_up - bb_lo) * 100, 1)
     else:
         bb_sig, bb_pct = "NEUTRAL", None
+
+    # Giá không đổi cả cửa sổ RSI ⇒ không có tín hiệu: RSI chart = 100 (luật vẽ), MACD/EMA = 0
+    # không phải SELL.
+    if ind["close"].tail(RSI_PERIOD + 1).nunique() <= 1:
+        rsi_sig = macd_sig = ema_sig = bb_sig = "NEUTRAL"
 
     vol      = float(lat["volume"])
     vol_ma20 = float(lat["vol_ma20"]) if not np.isnan(lat["vol_ma20"]) else None

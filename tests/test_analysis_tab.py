@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import ast
 import inspect
+import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -68,41 +70,46 @@ def test_missing_levels_show_dash():
     assert shown["🛑 Cut Loss"] == ("—", None)
 
 
-# ── Nút timeframe: không xoá cache của CẢ process ───────────────────────────
+# ── Chọn khung nến: không xoá cache của CẢ process ──────────────────────────
+
+def _pick_timeframe(state: dict, clicked):
+    """Chạy ĐÚNG khối chọn khung nến với `st.segmented_control` giả giữ state theo key như thật."""
+    body = next(n for n in _TAB_TREE.body if isinstance(n, ast.FunctionDef)
+                and n.name == "render_analysis_tab").body
+    i0 = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign)
+              and ast.unparse(n.targets[0]) == "tf_options")
+    i1 = next(i for i, n in enumerate(body) if isinstance(n, ast.Assign)
+              and ast.unparse(n.targets[0]) == "tf")
+    cleared: list = []
+
+    def segmented_control(label, options, *, key, required=False, **kw):
+        if clicked is not None:
+            state[key] = clicked
+        assert required and state[key] in options       # bấm lại nút đang chọn không được ra None
+        return state[key]
+
+    st = types.SimpleNamespace(session_state=state, segmented_control=segmented_control,
+                               cache_data=types.SimpleNamespace(clear=lambda: cleared.append(1)))
+    ns = {"st": st}
+    exec(compile(ast.Module(body[i0:i1 + 1], []), "analysis_tab.py", "exec"), ns)
+    return ns["tf"], cleared
+
 
 def test_timeframe_switch_does_not_clear_every_cache():
     """`st.cache_data.clear()` xoá cache MỌI tab (screener, NN, BCTC…) chỉ để
     đổi khung nến — trong khi `load_intraday` đã khoá cache theo `interval`."""
-    loop = next(n for n in ast.walk(_TAB_TREE) if isinstance(n, ast.For)
-                and "tf_options" in ast.unparse(n.iter))
-    cleared: list = []
+    state: dict = {}
+    assert _pick_timeframe(state, None) == ("1D", [])               # mặc định
+    assert _pick_timeframe(state, "5m") == ("5m", [])
+    assert _pick_timeframe(state, None) == ("5m", [])
 
-    class _Rerun(Exception):
-        pass
 
-    class _Ctx:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    def _rerun():
-        raise _Rerun
-
-    st = types.SimpleNamespace(
-        session_state={"tf": "1D"},
-        button=lambda label, **kw: label == "5m",
-        cache_data=types.SimpleNamespace(clear=lambda: cleared.append(1)),
-        rerun=_rerun,
-    )
-    ns = {"st": st, "tf_options": ["1m", "5m", "1D"], "tf_cols": [_Ctx()] * 3}
-    try:
-        exec(compile(ast.Module([loop], []), "analysis_tab.py", "exec"), ns)
-    except _Rerun:
-        pass
-    assert st.session_state["tf"] == "5m"
-    assert cleared == []
+def test_timeframe_survives_leaving_the_page():
+    """Streamlit dọn state của widget khi rời trang; khung đang chọn vẫn phải còn khi quay lại."""
+    state: dict = {}
+    _pick_timeframe(state, "1W")
+    kept = {k: v for k, v in state.items() if k == "tf"}
+    assert _pick_timeframe(kept, None)[0] == "1W"
 
 
 def test_load_intraday_cache_key_includes_interval():
@@ -499,3 +506,99 @@ def test_live_strip_price_and_change_colored_vs_reference(chg, token):
     pct = re.search(r"<span style='color:([^;']+);[^']*'>[+-]?\d+\.\d\d%</span>", html)
     assert price and price.group(1) == TOKENS[token]
     assert pct and pct.group(1) == TOKENS[token]
+
+
+# ── Vẽ TRỌN trang với giá kho cho trước ──────────────────────────────────────
+
+def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cached_news=()):
+    """`render_analysis_tab()` thật + chỉ báo/tín hiệu/thẻ số thật; phần đọc kho/API là giả."""
+    import dashboard.analysis_tab as tab
+    from dashboard.chart_indicators import RSI_PERIOD, compute_indicators
+    from dashboard.theme import TOKENS, rgba
+    from tests.test_dashboard_branches import load_source_fns
+    from tests.test_tab_render_smoke import _fake_memory, _fake_streamlit
+
+    st = _fake_streamlit()
+    st.toggle = lambda label, *a, key=None, **k: load_fund and key == "load_fund_anal"
+    st.segmented_control = lambda label, options, *, key, **k: st.session_state[key]
+    st.session_state["analyze_ticker"] = "FLT"
+    df = pd.DataFrame({"time": pd.bdate_range("2026-09-01", periods=len(closes)), "open": closes,
+                       "high": closes, "low": closes, "close": closes,
+                       "volume": [1_000.0] * len(closes)})
+    m = types.ModuleType("vnstock_dashboard")
+    empty = lambda *a, **k: pd.DataFrame()      # noqa: E731
+    m.__dict__.update(load_source_fns(
+        "vnstock_dashboard.py", "get_tech_signals", "fmt_pct", "render_metric_row",
+        "render_signal_badge", "sig_color", st=st, np=np, pd=pd, _T=TOKENS, _rgba=rgba,
+        RSI_PERIOD=RSI_PERIOD, compute_indicators=compute_indicators))
+    drawn: list = []
+    m.__dict__.update(
+        ALERTS_PATH="alerts.json", WSS_AVAILABLE=False, data=None, log=None,
+        FUTURES_SYMBOLS=[], INDEX_SYMBOLS=[],
+        get_all_tickers=lambda: ["FLT"], load_industry_map=dict, load_alerts=list,
+        load_price_history=lambda *a, **k: df, load_intraday=empty, load_intraday_bars=empty,
+        list_available_bar_dates=list, render_chart=lambda d, *a, **k: drawn.append(len(d)),
+        load_fundamental=lambda t: {"eps": 5_000.0, "book_value": 20_000.0, "roe": 20.0,
+                                    "market_cap": 1e12, "shares_outstanding": 1e8})
+    for name in ("_get_wss_singleton", "_merge_live_quote", "_normalize_live_price",
+                 "check_and_fire_alerts", "fetch_volume_profile_direct", "get_all_listed_symbols",
+                 "is_futures", "list_live_futures", "load_live_quote", "render_order_book",
+                 "render_volume_profile", "resample_ohlcv", "save_alerts"):
+        setattr(m, name, lambda *a, **k: None)
+    mem = _fake_memory()
+    mem.get_active_family = lambda *a, **k: family
+    news = types.ModuleType("vnstock_news")
+    news.news_for_ticker = lambda t: []
+    news.load_news_cache = lambda: list(cached_news)
+    exch = types.ModuleType("vnstock_exchange_map")
+    exch.load_exchange_map = dict
+    for name, mod in {"streamlit": st, "vnstock_dashboard": m, "vnstock_memory": mem,
+                      "vnstock_news": news, "vnstock_exchange_map": exch}.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    tab.render_analysis_tab()
+    assert drawn == [len(closes)]
+    return st
+
+
+def _said(st, *names) -> str:
+    return "\n".join(str(c.args[0]) for n in names for c in getattr(st, n).call_args_list if c.args)
+
+
+@pytest.mark.parametrize("closes", [[20.0], [20.0, 21.0], [20.0 + i for i in range(8)],
+                                    [20.0 + i for i in range(13)], [20.0] * 5, [20.0] * 60])
+def test_page_renders_for_short_or_flat_history(monkeypatch, closes):
+    """Mã mới lên sàn (1–13 bar) hay giá đứng im từng làm sập cả trang (gán iloc quá độ dài,
+    chia 0 ở dải Bollinger, format None ở biên 52 tuần)."""
+    html = _said(_render_page(monkeypatch, closes), "markdown")
+    flat = len(set(closes)) == 1
+    band = html.split("Biên 52 tuần", 1)[1].split("</div>")[1]
+    assert band.endswith(">—" if flat else ">100%"), band
+    assert ("HOLD" in html and "SELL" not in html) if flat else "HOLD" in html or "BUY" in html
+
+
+@pytest.mark.parametrize("load_fund", [False, True])
+def test_every_html_block_closes_its_own_tags(monkeypatch, load_fund):
+    """Streamlit vẽ mỗi `st.markdown` thành một khối riêng ⇒ `<div class="card">` mở ở lời gọi
+    này, đóng ở lời gọi khác ra một ô viền rỗng."""
+    st = _render_page(monkeypatch, [20.0 + i % 7 for i in range(60)], load_fund=load_fund)
+    blocks = [str(c.args[0]) for c in st.markdown.call_args_list if c.args]
+    assert [b for b in blocks if b.count("<div") != b.count("</div>")] == []
+    assert any("Các mức EMA" in b for b in blocks)
+    assert any("Định giá & Sinh lời" in b for b in blocks) is load_fund
+
+
+@pytest.mark.parametrize("family, cached_news", [(None, ()), ({"id": 1, "family_id": "f"}, [{}])])
+def test_hints_name_pages_that_exist(monkeypatch, family, cached_news):
+    """Điều hướng là TRANG từ P2 giao diện: "tab Thị trường"/"tab Tin tức" không còn trên menu."""
+    from dashboard.pages import PAGES
+    st = _render_page(monkeypatch, [20.0 + i % 7 for i in range(60)], family=family,
+                      cached_news=cached_news)
+    hints = [str(c.args[0]) for n in ("info", "warning", "caption")
+             for c in getattr(st, n).call_args_list if c.args]
+    hints = [h for h in hints if "training" in h or "Fresh start" in h or "tin tức" in h.lower()]
+    assert len(hints) == 2, hints
+    titles = {p.title for p in PAGES}
+    import re
+    for h in hints:
+        named = re.findall(r"trang \*\*(.+?)\*\*", h)
+        assert named and set(named) <= titles, h

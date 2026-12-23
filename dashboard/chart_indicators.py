@@ -37,7 +37,8 @@ def compute_indicators(df: pd.DataFrame) -> pd.DataFrame:
     # kể cả đứng giá (luật chart cũ): NaN chỉ ở warmup ĐẦU chuỗi, không bao giờ ở đuôi —
     # lỗ hổng ở CUỐI khiến panel RSI auto-fit ngắn hơn panel nến.
     rsi = rsi_default(c, RSI_PERIOD)
-    rsi.iloc[RSI_PERIOD:] = rsi.iloc[RSI_PERIOD:].fillna(100.0)
+    if len(rsi) > RSI_PERIOD:
+        rsi.iloc[RSI_PERIOD:] = rsi.iloc[RSI_PERIOD:].fillna(100.0)
     df["rsi"] = rsi
 
     # EMA — chỉ tính khi đủ data (tránh EMA chưa hội tụ trên chuỗi ngắn)

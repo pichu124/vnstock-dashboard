@@ -2050,3 +2050,60 @@ def test_warehouse_last_close_keeps_price_above_500k(tmp_path, monkeypatch):
                          timedelta=timedelta, _normalize_price_units=normalize_price_units)
     assert ns["_get_warehouse_last_close"]("HLB") == pytest.approx(660_000.0)
     assert ns["_get_warehouse_last_close"]("ZZZ") is None
+
+
+# ── Tín hiệu kỹ thuật khi giá không biến động ───────────────────────────────
+
+def _tech_signals(closes: list) -> dict:
+    from dashboard.chart_indicators import RSI_PERIOD
+    fn = load_source_fns("vnstock_dashboard.py", "get_tech_signals", np=np, pd=pd,
+                         RSI_PERIOD=RSI_PERIOD, compute_indicators=compute_indicators)
+    return fn["get_tech_signals"](pd.DataFrame({
+        "time": pd.bdate_range("2026-01-05", periods=len(closes)), "open": closes,
+        "high": closes, "low": closes, "close": closes, "volume": [1_000.0] * len(closes)}))
+
+
+@pytest.mark.parametrize("closes", [[20.0], [20.0] * 5, [20.0] * 60,
+                                    [15.0 + i * 0.1 for i in range(60)] + [21.0] * 25])
+def test_flat_price_gives_no_signal(closes):
+    """Giá đứng im: RSI chart = 100 (luật chart cũ, giữ nguyên) và MACD/EMA = 0 từng bị đọc
+    thành bốn chữ SELL ⇒ "STRONG SELL" cho mã không có giao dịch nào đổi giá."""
+    t = _tech_signals(closes)
+    assert {k: t[k] for k in ("rsi_sig", "macd_sig", "ema_sig", "bb_sig")} == dict.fromkeys(
+        ("rsi_sig", "macd_sig", "ema_sig", "bb_sig"), "NEUTRAL")
+    assert t["tech_score"] == 0
+    assert len(t["df_ind"]) == len(closes)
+    if len(closes) > 14:
+        assert t["rsi"] == 100.0
+
+
+def test_moving_price_still_gives_signals():
+    t = _tech_signals([20.0 + i * 0.1 for i in range(60)])
+    assert (t["rsi_sig"], t["macd_sig"], t["ema_sig"]) == ("SELL", "BUY", "BUY")
+
+
+@pytest.mark.parametrize("n", [1, 13, 14, 15])
+def test_short_history_keeps_every_bar(n):
+    """4 panel chart cùng số bar: chuỗi ngắn hơn chu kỳ RSI vẫn đủ dòng, warmup là NaN."""
+    df = pd.DataFrame({"time": pd.bdate_range("2026-01-05", periods=n),
+                       "close": [20.0 + i for i in range(n)], "volume": [1.0] * n})
+    out = compute_indicators(df)
+    assert len(out) == n
+    assert out["rsi"].isna().sum() == min(n, 14)
+
+
+def test_every_preset_has_an_icon():
+    from vnstock_screener import PRESETS
+    icons = load_source_fns("vnstock_dashboard.py", "PRESET_ICONS")["PRESET_ICONS"]
+    assert [p for p in PRESETS if not icons.get(p)] == []
+    assert len(set(icons.values())) == len(icons)
+
+
+def test_sidebar_starts_collapsed_on_phones():
+    """"expanded" phủ kín màn hình điện thoại mỗi lần mở app; "auto" chỉ mở sẵn trên máy tính."""
+    call = next(n for n in _DASH_TREE.body if isinstance(n, ast.Expr)
+                and ast.unparse(n).startswith("st.set_page_config("))
+    got: dict = {}
+    exec(compile(ast.Module([call], []), "vnstock_dashboard.py", "exec"),
+         {"st": types.SimpleNamespace(set_page_config=got.update)})
+    assert got["initial_sidebar_state"] == "auto"

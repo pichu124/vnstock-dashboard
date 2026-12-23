@@ -223,6 +223,53 @@ def _unit_suspect(buy_date: str, price_date: str, pnl_pct: float) -> bool:
             or pnl_pct >= _UNIT_TRIPWIRE_GAIN_PCT)
 
 
+def _price_unit_hint(ticker: str, price: float, warehouse: Path) -> str | None:
+    """Câu gợi ý khi giá nhập (đồng) lệch ~1000 lần so với close cuối trong kho; None = hợp lệ
+    hoặc kho chưa có mã. Không tự sửa: chỉ user biết mình định gõ gì."""
+    from vnstock_networth import _close_series
+    from vnstock_price_units import normalize_live_price
+    series = _close_series(ticker, 365, prices_dir=warehouse / "prices")     # nghìn đồng
+    if not series:
+        return None
+    last = series[-1][1] * 1000
+    fixed = normalize_live_price(last, price)
+    if fixed == price:
+        return None
+    return (f"giá mua {price:,.2f} đồng lệch khoảng 1,000 lần so với giá đóng cửa {last:,.0f} đồng "
+            f"của {ticker} trong kho. Ô này nhập theo ĐỒNG — có phải ý bạn là {fixed:,.0f}?")
+
+
+def _corp_events(ticker: str, buy_date: str, price_date: str) -> tuple[list[str], list[str]]:
+    """(ngày đổi số lượng, ngày cổ tức tiền) dạng ``dd/mm`` có GDKHQ trong (ngày mua, ngày giá].
+    Kho chia giá cũ theo tỉ lệ quyền nhưng sổ danh mục giữ số lượng/giá vốn lúc mua. Tiêu đề
+    không đọc được tỉ lệ (quyền mua…) ⇒ xếp vào nhóm đầu. Best-effort: thiếu sổ/ngày ⇒ rỗng."""
+    from datetime import date as _date
+    try:
+        from vnstock_corp_ratio import parse_event
+        from vnstock_events import price_events
+        events = price_events(ticker, _date.fromisoformat(str(buy_date)[:10]),
+                              _date.fromisoformat(str(price_date)[:10]))
+    except Exception:
+        return [], []
+    ratio: list[str] = []
+    cash: list[str] = []
+    for e in events:
+        days = cash if (parse_event(e["title"]) or {}).get("kind") == "cash" else ratio
+        if (d := f"{e['ex_date']:%d/%m}") not in days:
+            days.append(d)
+    return ratio, cash
+
+
+def _event_list(rows: list[dict], key: str) -> str:
+    """``GMD (07/10), SSI (12/11, 20/12)`` — gộp các lô cùng mã."""
+    by_ticker: dict[str, list[str]] = {}
+    for r in rows:
+        if r[key]:
+            days = by_ticker.setdefault(r["ticker"], [])
+            days += [d for d in r[key] if d not in days]
+    return ", ".join(f"{t} ({', '.join(d)})" for t, d in by_ticker.items())
+
+
 def _delete_label(row: dict, i: int) -> str:
     """Nhãn dòng i trong selectbox "Xoá vị thế". Streamlit lưu lựa chọn bằng NHÃN
     (nhãn trùng thì cái sau thắng) ⇒ hai lô giống hệt phải khác nhau ở ``#i+1``."""
@@ -268,6 +315,7 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
     _cache = getattr(st, "cache_data", None)
     _resolve_price = (_cache(ttl=60, show_spinner=False)(resolve_current_price)
                       if _cache else resolve_current_price)
+    _events_of = _cache(ttl=300, show_spinner=False)(_corp_events) if _cache else _corp_events
 
     try:
         positions = _load_portfolio(warehouse)
@@ -290,7 +338,13 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
                                          format="%.0f", key="pf_price")
             _pf_date = st.date_input("Ngày mua", key="pf_date")
             if st.button("✅ Thêm", key="pf_add", use_container_width=True):
-                if _pf_ticker and _pf_qty > 0 and _pf_price > 0:
+                _missing = [n for n, ok in (("mã", _pf_ticker), ("số lượng", _pf_qty > 0),
+                                            ("giá mua", _pf_price > 0)) if not ok]
+                if _missing:
+                    st.warning(f"Chưa lưu — còn thiếu: {', '.join(_missing)}.")
+                elif _hint := _price_unit_hint(_pf_ticker, _pf_price, warehouse):
+                    st.warning(f"Chưa lưu — {_hint}")
+                else:
                     _save_and_rerun(st, warehouse, positions + [{
                         "ticker": _pf_ticker,
                         "quantity": _pf_qty,
@@ -336,6 +390,7 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
         else:
             no_price.append(ticker)
 
+        ratio_days, cash_days = _events_of(ticker, buy_date, price_date) if has_price else ([], [])
         rows.append({
             "ticker": ticker,
             "qty": qty,
@@ -349,6 +404,8 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
             "pnl": pnl,
             "pnl_pct": pnl_pct,
             "has_price": has_price,
+            "ratio_days": ratio_days,
+            "cash_days": cash_days,
             "idx": i,
         })
 
@@ -388,15 +445,22 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
     if no_price:
         st.caption(f"{len(no_price)} vị thế chưa có giá ({', '.join(no_price)}) — không tính "
                    "vào Vốn / Giá trị / Lãi-Lỗ tổng. Soi lại mã hoặc chờ kho có bar.")
+    if _ratio := _event_list(rows, "ratio_days"):
+        st.warning(f"⚠️ {_ratio}: có sự kiện quyền sau ngày mua — số lượng/giá vốn chưa quy đổi, "
+                   "lãi/lỗ có thể sai (kể cả tổng). Đã tự sửa vị thế theo tỉ lệ thì bỏ qua.")
+    if _cash := _event_list(rows, "cash_days"):
+        st.caption(f"{_cash}: đã chốt quyền cổ tức tiền mặt sau ngày mua — lãi/lỗ chỉ tính theo "
+                   "giá, chưa cộng tiền cổ tức.")
 
     st.markdown("<br>", unsafe_allow_html=True)
 
+    # font-family KHÔNG bọc nháy đơn: các ô dùng style='…' nên nháy đơn cắt cụt thuộc tính.
     _th = (f"background:{_T['surface']};color:{_T['text_faint']};font-size:10px;font-weight:500;"
            "text-transform:uppercase;letter-spacing:0.05em;padding:6px 10px;"
            f"border-bottom:2px solid {_T['border']};text-align:right;"
-           "font-family:'IBM Plex Sans',sans-serif;")
+           "font-family:IBM Plex Sans,sans-serif;")
     _td = (f"padding:5px 10px;border-bottom:1px solid {_T['surface_2']};"
-           "font-size:12px;font-family:'IBM Plex Mono',monospace;text-align:right;")
+           "font-size:12px;font-family:IBM Plex Mono,monospace;text-align:right;")
 
     _rows_html = ""
     _any_band_warn = False
@@ -415,7 +479,7 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
         _band_warn = _unit_suspect(
             r.get("buy_date", ""), r.get("price_date", ""), r["pnl_pct"])
         _any_band_warn = _any_band_warn or _band_warn
-        _warn_mark = "⚠ " if _band_warn else ""
+        _warn_mark = "⚠ " if _band_warn or r["ratio_days"] else ""
         _val_cell, _pnl_cell, _pct_cell = (
             (f"{r['current_val']:,.0f}", f"{_ps}{r['pnl']:,.0f}",
              f"{_warn_mark}{_ps}{r['pnl_pct']:.2f}%")

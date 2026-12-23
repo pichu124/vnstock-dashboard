@@ -233,6 +233,33 @@ def test_market_tab_renders_with_data(render_env, monkeypatch):
     _load("dashboard.market_tab").render_market_tab()
 
 
+@pytest.mark.parametrize("direction", ["↓ Giảm", "↑ Tăng"])
+def test_sector_table_sorts_by_composite(render_env, monkeypatch, direction):
+    """"Composite" là lựa chọn sắp xếp MẶC ĐỊNH nhưng không phải cột của bảng ngành ⇒ từng bị
+    bỏ qua im lặng. Điểm phải dính đúng ngành dù bộ chấm trả dòng theo thứ tự khác."""
+    scores = {"Ngân hàng": 0.1, "Thép & Kim loại": 0.9, "Công nghệ": -0.5}
+
+    def _scores(df, presets=None, index_returns=None, exdiv_map=None):
+        assert index_returns == {"1T": 1.2, "1M": -0.4, "3M": 5.6}     # cùng benchmark với nhận định
+        out = pd.DataFrame({"composite": df["Ngành"].map(scores)}, index=df.index)
+        return out.iloc[::-1]
+    sys.modules["vnstock_market_analyzer"].compute_scores = _scores
+    monkeypatch.setitem(sys.modules, "vnstock_dashboard",
+                        _stub_dashboard(_sector_df(), _index_df()))
+    st = render_env
+    st.session_state["_mkt_ticker_data"] = _ticker_df()
+    st.selectbox = lambda label, options=(), key=None, **k: (
+        direction if key == "mkt_sort_dir" else list(options)[0])
+
+    _load("dashboard.market_tab").render_market_tab()
+
+    table = next(s for s in (str(c.args[0]) for c in st.markdown.call_args_list if c.args)
+                 if "<table" in s and "Freefloat" in s)
+    rows = [next(n for n in _SECTORS if n in r) for r in table.split("<tr")[2:]]
+    want = sorted(_SECTORS, key=scores.get, reverse=direction == "↓ Giảm")
+    assert rows == want
+
+
 def test_market_tab_renders_when_drilldown_sector_selected(render_env, monkeypatch):
     """Drill-down dùng THANG MÀU RIÊNG (`_dd_amp_color`) — chính chỗ trước đây
     là bản chép của thang bảng tổng."""
@@ -515,6 +542,38 @@ def test_strategy_panel_reports_broken_block_instead_of_hiding(render_env, monke
     _load("dashboard.brief_strategy_panel").render_strategy_panel()
 
     assert [s for s in said if "disabled" in s and "db hỏng" in s], said
+
+
+@pytest.mark.parametrize("rule,old", [(None, True), (2, False)])
+def test_strategy_panel_flags_verdicts_graded_by_the_old_fill_rule(
+        render_env, monkeypatch, rule, old):
+    """Backtest trước 23/12 coi mọi lệnh là khớp ở entry ⇒ "ĐẠT" cũ phải được nói
+    rõ là chấm theo luật cũ, ở CẢ hai tầng; không tự hạ chiến lược."""
+    import json
+
+    import vnstock_strategy
+    monkeypatch.setattr(vnstock_strategy, "strategy_health",
+                        lambda *a, **k: {"state": "insufficient"})
+    mem = sys.modules["vnstock_memory"]
+    monkeypatch.setattr(mem, "get_active_family", lambda *a, **k: {
+        "id": 1, "name": "S1", "family_id": "f1", "params_json": "{}"})
+    val = {"passed": True, "p_value_sharpe": 0.01, "reasons": [],
+           **({"fill_rule": rule} if rule else {})}
+    monkeypatch.setattr(mem, "latest_backtest", lambda *a, **k: {
+        "n_trades": 50, "metrics_json": json.dumps({"validation": val, "n_no_fill": 7})})
+    monkeypatch.setattr(mem, "outcome_distribution", lambda *a, **k: {"tp": 1, "no_fill": 3})
+    st = render_env
+    said = _said_captions(st)
+
+    _load("dashboard.brief_strategy_panel").render_strategy_panel()
+
+    warned = [str(c.args[0]) for c in st.warning.call_args_list if c.args]
+    assert any("luật cũ" in w for w in warned) is old
+    assert any("Tầng vị thế" in s and "luật cũ" in s for s in said) is old
+    assert any("Kiểm định chống-ăn-may: ĐẠT" in s for s in said)
+    assert any("Không khớp (backtest): 7" in s for s in said)
+    assert any("Không khớp: 3" in s for s in said)
+    assert not [s for s in said if "disabled" in s], said
 
 
 def test_brief_runner_reports_broken_stance_track(render_env, monkeypatch):

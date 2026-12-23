@@ -208,6 +208,8 @@ def test_market_tab_badges(monkeypatch):
                       "🚨 Rủi ro ngắn hạn: mức 1"]
     monkeypatch.setattr(hs, "brief_view", lambda lp: _view(stale=True))
     assert market_tab._horizon_badges() == ["🔭 3 khung: chưa cập nhật (as_of 09/10)"]
+    monkeypatch.setattr(hs, "brief_view", lambda lp: {"stale": True, "as_of": None})   # chưa chạy lần nào
+    assert market_tab._horizon_badges() == ["🔭 3 khung: chưa cập nhật"]
 
 
 def test_morning_line_survives_the_whole_guard_chain():

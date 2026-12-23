@@ -548,7 +548,7 @@ def render_market_tab() -> None:
             st.caption(card["caption"])
             st.progress(min(card["bar"] / 100, 1.0))
         with pb2:
-            adv_pct = breadth["advances"] / max(breadth["total"], 1)
+            adv_pct = breadth["advances"] / max(breadth.get("session_n") or breadth["total"], 1)
             st.caption(f"Advance/Decline ({breadth['advances']}/{breadth['declines']})")
             st.progress(min(adv_pct, 1.0))
         with pb3:
@@ -791,6 +791,15 @@ def render_market_tab() -> None:
 
             # ── Bảng ngành (sorted) ───────────────────────────────────────────
             _has_sparklines = bool(_sparklines)
+            if _sort_by == "Composite" and "Composite" not in mkt_df.columns:
+                try:        # gán theo nhãn dòng (index), không theo vị trí
+                    from vnstock_market_analyzer import compute_index_returns, compute_scores
+                    mkt_df = mkt_df.assign(Composite=compute_scores(
+                        mkt_df, exdiv_map=_qin.get("exdiv_map"),
+                        index_returns=(compute_index_returns(idx_df, index_col="VNINDEX")
+                                       if not idx_df.empty else None))["composite"])
+                except Exception as e:
+                    st.caption(f"⚠️ Không sắp được theo Composite: {type(e).__name__}: {e}")
             if _sort_by in mkt_df.columns:
                 mkt_df = mkt_df.sort_values(_sort_by, ascending=_sort_asc, na_position="last").reset_index(drop=True)
             rows_html = []
@@ -1280,7 +1289,8 @@ def _horizon_badges() -> list[str]:
     except Exception:
         return ["🔭 3 khung: chưa đọc được state"]
     if v.get("stale") or not isinstance(v.get("snap"), dict):
-        return [f"🔭 3 khung: chưa cập nhật (as_of {_hz_ddmm(v.get('as_of'))})"]
+        as_of = f" (as_of {_hz_ddmm(v['as_of'])})" if v.get("as_of") else ""
+        return [f"🔭 3 khung: chưa cập nhật{as_of}"]
     s = v["snap"]
     out = [f"🔭 Trung hạn: {MEDIUM_LABEL.get(s.get('medium'), '?')} "
            f"(từ {_hz_ddmm(s.get('medium_since'))}, {_hz_weeks(v)})",

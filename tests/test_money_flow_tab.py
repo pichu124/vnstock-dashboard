@@ -85,6 +85,7 @@ def _stub_mf_dashboard(prices_dir):
     m._aggregate_nn_buy_sell_by_window = lambda raw, days: {}
     m._batch_load_live_quotes = lambda tickers: {}
     m._load_last_closes = lambda: {}
+    m._load_daily_tail = lambda: {}
     m._compute_gtgd_by_window = lambda n: {}
     m._compute_money_flow_score = lambda *a, **k: 0.0
     m._fetch_foreign_net_flow = lambda **k: pd.DataFrame()
@@ -386,3 +387,52 @@ def test_clear_cache_button_also_clears_the_overview_sector_table(monkeypatch, t
     except _Rerun:
         pass
     assert "_load_all_market_data" in cleared and "_fetch_foreign_net_flow" in cleared
+
+
+# ── Live tắt: Giá / Vol lấy phiên cuối của kho ──────────────────────────────
+
+def _render_static(monkeypatch, tmp_path, quotes: dict) -> list[str]:
+    import sys
+
+    import numpy as np
+
+    from tests.test_tab_render_smoke import _fake_streamlit, _load
+    prices = tmp_path / "prices"
+    (prices / "ticker=VCB").mkdir(parents=True)
+    st = _fake_streamlit()
+    stub = _stub_mf_dashboard(prices)
+    stub._load_last_closes = lambda: {"VCB": 61.5}
+    stub._load_daily_tail = lambda: {"VCB": (np.array([60.0, 61.5]), np.array([1e6, 3.4e6]))}
+    stub._batch_load_live_quotes = lambda tickers: quotes
+    monkeypatch.setitem(sys.modules, "streamlit", st)
+    monkeypatch.setitem(sys.modules, "vnstock_dashboard", stub)
+    monkeypatch.chdir(tmp_path)
+    _load("dashboard.money_flow_tab").render_money_flow_tab()
+    return [str(c.args[0]) for c in st.markdown.call_args_list
+            if c.args and "<table" in str(c.args[0])]
+
+
+def _cells(html: str) -> list[str]:
+    import re
+    return re.findall(r"<td[^>]*>(.*?)</td>", html)
+
+
+def test_price_and_volume_fall_back_to_last_warehouse_bar(monkeypatch, tmp_path):
+    """Live tắt ⇒ không có quote: cột Giá từng in 0.0 cho mọi mã, Vol ngành 0.0."""
+    sector, detail = _render_static(monkeypatch, tmp_path, {})
+    assert _cells(sector)[3] == "3.4"
+    assert _cells(detail)[2] == "61.5"
+
+
+def test_live_quote_still_wins_over_warehouse(monkeypatch, tmp_path):
+    """Quote đã về NGHÌN đồng ở `_batch_load_live_quotes` — cùng đơn vị với kho."""
+    sector, detail = _render_static(monkeypatch, tmp_path, {
+        "VCB": {"price": 62.0, "volume": 5e6, "gtgd": 310.0, "buy_ratio": 0.5}})
+    assert _cells(sector)[3] == "5.0"
+    assert _cells(detail)[2] == "62.0"
+
+
+def test_wide_tables_scroll_inside_their_own_box(monkeypatch, tmp_path):
+    """Điện thoại: bảng 7–12 cột phải cuộn ngang trong khung, không đẩy cả trang."""
+    for html in _render_static(monkeypatch, tmp_path, {}):
+        assert html.startswith('<div style="overflow-x:auto"><table') and html.endswith("</table></div>")

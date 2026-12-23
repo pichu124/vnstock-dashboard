@@ -363,24 +363,18 @@ def render_analysis_tab() -> None:
          _board),
         ("5 ngày",        fmt_pct(tech.get("chg5d")),   "so với 5 phiên trước"),
         ("20 ngày",       fmt_pct(tech.get("chg20d")),  "so với 20 phiên trước"),
-        ("Biên 52 tuần",  f"{tech.get('pct52', 0):.0f}%", f"Thấp {tech.get('lo52',0):,.1f} — Cao {tech.get('hi52',0):,.1f}"),
+        ("Biên 52 tuần",  f"{tech['pct52']:.0f}%" if tech.get("pct52") is not None else "—",
+         f"Thấp {tech.get('lo52',0):,.1f} — Cao {tech.get('hi52',0):,.1f}"),
     ])
 
     # ── Chart ─────────────────────────────────────────────────────────────────────
     # ── Timeframe selector ──────────────────────────────────────────────
     tf_options = ["1m","5m","15m","30m","1H","1D","1W","1M","All"]
-    if "tf" not in st.session_state:
-        st.session_state["tf"] = "1D"
-    tf_cols = st.columns(len(tf_options) + 2)
-    for _i, _val in enumerate(tf_options):
-        with tf_cols[_i]:
-            _active = st.session_state["tf"] == _val
-            if st.button(_val, key=f"tf_{_val}",
-                         type="primary" if _active else "secondary",
-                         use_container_width=True):
-                st.session_state["tf"] = _val
-                st.rerun()
-    tf = st.session_state["tf"]
+    # "tf" sống qua việc rời trang (state của widget thì bị dọn) ⇒ gieo lại vào widget.
+    if "tf_pick" not in st.session_state:
+        st.session_state["tf_pick"] = st.session_state.get("tf", "1D")
+    tf = st.session_state["tf"] = st.segmented_control(
+        "Khung nến", tf_options, key="tf_pick", required=True, label_visibility="collapsed")
 
     def _merge_today_bar(daily_df):
         """Append today's in-progress bar to daily df during trading hours.
@@ -887,16 +881,13 @@ def render_analysis_tab() -> None:
             )
 
         # Signals
-        st.markdown('<div class="card">', unsafe_allow_html=True)
         render_signal_badge("RSI Signal",  tech.get("rsi_sig",  "NEUTRAL"))
         render_signal_badge("MACD Signal", tech.get("macd_sig", "NEUTRAL"))
         render_signal_badge("EMA Trend",   tech.get("ema_sig",  "NEUTRAL"))
         render_signal_badge("BB Signal",   tech.get("bb_sig",   "NEUTRAL"))
-        st.markdown('</div>', unsafe_allow_html=True)
 
         # EMA levels
-        st.markdown('<div class="card">', unsafe_allow_html=True)
-        st.markdown('<div class="card-title">Các mức EMA</div>', unsafe_allow_html=True)
+        st.markdown('<div class="card-title" style="margin-top:14px">Các mức EMA</div>', unsafe_allow_html=True)
         for span, val in [("EMA 9", tech.get("ema9")), ("EMA 21", tech.get("ema21")),
                            ("EMA 50", tech.get("ema50")), ("EMA 200", tech.get("ema200"))]:
             if val:
@@ -911,7 +902,6 @@ def render_analysis_tab() -> None:
                     f'</div>',
                     unsafe_allow_html=True
                 )
-        st.markdown('</div>', unsafe_allow_html=True)
 
         # Volume
         vol = tech.get("vol")
@@ -920,7 +910,7 @@ def render_analysis_tab() -> None:
         if vol and vol_ma:
             spike_color = _T["warn"] if vol_spike and vol_spike > 2 else _T["text_muted"]
             st.markdown(
-                f'<div class="card">'
+                f'<div class="card" style="margin-top:14px">'
                 f'<div class="card-title">Volume</div>'
                 f'<div style="font-size:16px;color:{_T["text"]}">{vol/1e6:.1f}M</div>'
                 f'<div style="font-size:12px;color:{spike_color};margin-top:4px">'
@@ -984,8 +974,7 @@ def render_analysis_tab() -> None:
                 _listed = fund.get("shares_listed")
                 _avgvol = fund.get("avg_vol_10")
                 if _mktcap or _shares or _avgvol:
-                    st.markdown('<div class="card">', unsafe_allow_html=True)
-                    st.markdown('<div class="card-title">Thông tin doanh nghiệp</div>', unsafe_allow_html=True)
+                    st.markdown('<div class="card-title" style="margin-top:14px">Thông tin doanh nghiệp</div>', unsafe_allow_html=True)
                     _info_items = [
                         ("Vốn hoá TT", _mktcap, "tỷ", lambda v: f"{v/1e9:,.1f}" if v and v > 1e6 else (f"{v:,.1f}" if v else None)),
                         ("KLCP lưu hành", _shares, "CP", lambda v: f"{v:,.0f}" if v else None),
@@ -1004,10 +993,8 @@ def render_analysis_tab() -> None:
                                     f'{display} {unit}</span></div>',
                                     unsafe_allow_html=True
                                 )
-                    st.markdown('</div>', unsafe_allow_html=True)
 
-                st.markdown('<div class="card">', unsafe_allow_html=True)
-                st.markdown('<div class="card-title">Định giá & Sinh lời</div>', unsafe_allow_html=True)
+                st.markdown('<div class="card-title" style="margin-top:14px">Định giá & Sinh lời</div>', unsafe_allow_html=True)
                 ratios = [
                     ("EPS",              fund.get("eps"),            "đ"),
                     ("Book Value",       fund.get("book_value"),     "đ"),
@@ -1045,7 +1032,6 @@ def render_analysis_tab() -> None:
                             f'</div>',
                             unsafe_allow_html=True
                         )
-                st.markdown('</div>', unsafe_allow_html=True)
 
             # Fund score từ ratios
             fund_score = None
@@ -1129,7 +1115,7 @@ def render_analysis_tab() -> None:
         if not _active_strat:
             st.info(
                 "Chưa có chiến lược AI nào. "
-                "Vào tab **Thị trường → 🧪 Chiến lược & khuyến nghị** → nhấn **Lite training**.",
+                "Vào trang **Tổng quan** → 🧪 Chiến lược & khuyến nghị → nhấn **Lite training**.",
                 icon="ℹ️",
             )
         else:
@@ -1151,7 +1137,7 @@ def render_analysis_tab() -> None:
             if _strat_nt == 0:
                 st.warning(
                     "Chiến lược hiện tại có **0 trades** trong backtest — tín hiệu có thể chưa chính xác. "
-                    "Nhấn **Fresh start** trong tab Thị trường để cải thiện.",
+                    "Nhấn **Fresh start** ở trang **Tổng quan** (🧪 Chiến lược & khuyến nghị) để cải thiện.",
                     icon="⚠️",
                 )
 
@@ -1291,11 +1277,11 @@ def render_analysis_tab() -> None:
                 if _all_cached:
                     st.caption(
                         f"Không có tin tức cho **{ticker}** trong cache. "
-                        "Vào tab **Tin tức** → bấm **🔄 Cập nhật** để tải về."
+                        "Vào trang **Tin theo mã** → bấm **🔄 Cập nhật tin tức** để tải về."
                     )
                 else:
                     st.caption(
-                        "Chưa có cache tin tức. Vào tab **Tin tức** → bấm **🔄 Cập nhật tin tức**."
+                        "Chưa có cache tin tức. Vào trang **Tin theo mã** → bấm **🔄 Cập nhật tin tức**."
                     )
             else:
                 st.caption(f"**{len(_ticker_news)}** tin tức gần đây cho {ticker}")

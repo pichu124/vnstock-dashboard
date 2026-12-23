@@ -115,7 +115,7 @@ def render_money_flow_tab() -> None:
         PRICES_DIR, SECTOR_ICONS, SECTOR_ORDER, WSS_AVAILABLE,
         _NN_CACHE_PATH, _NN_DIAG, _NN_WINDOW_SESSIONS, _ORDER_CACHE_PATH,
         _aggregate_nn_buy_sell_by_window, _aggregate_nn_by_window,
-        _batch_load_live_quotes, _load_last_closes,
+        _batch_load_live_quotes, _load_daily_tail, _load_last_closes,
         _compute_gtgd_by_window, _compute_money_flow_score,
         _fetch_foreign_net_flow, _fetch_order_stats_batch,
         _get_sector, _is_stock, _load_industry_map,
@@ -150,8 +150,8 @@ def render_money_flow_tab() -> None:
                 "- **5D**: 5 ngày — xu hướng tuần, lọc nhiễu ngày.\n"
                 "- **20D**: 20 ngày — xu hướng tháng, tay to tích/xả dần.\n\n"
                 "**Lưu ý**: **NN ròng** và **GTGD** tính theo khung (tiêu đề cột ghi "
-                "khung); **Vol**, **Buy/Sell** là **snapshot hôm nay** (live quote), "
-                "không đổi theo 1D/5D/20D."
+                "khung); **Giá**, **Vol**, **Buy/Sell** là **snapshot hôm nay** (live quote; "
+                "chưa có quote thì Giá/Vol lấy phiên cuối trong kho), không đổi theo 1D/5D/20D."
             ),
         )
         _mf_days = {"1D": 0, "5D": 7, "20D": 30}[_mf_window]
@@ -286,6 +286,7 @@ def render_money_flow_tab() -> None:
 
     # ── Compute per-stock scores ─────────────────────────────────────────
     _stock_rows = []
+    _tail = _load_daily_tail()
     for tk in _warehouse_tickers_all:
         nn_net = _nn_by_ticker.get(tk, 0)
         nn_bs = _nn_bs_by_ticker.get(tk, {})
@@ -301,8 +302,9 @@ def render_money_flow_tab() -> None:
             "ticker": tk,
             "industry": industry,
             "sector": sector,
-            "price": lq.get("price", 0),
-            "volume": lq.get("volume", 0),
+            # Không có quote (Live tắt) ⇒ phiên cuối của kho; cả hai đều NGHÌN đồng.
+            "price": lq["price"] if lq else _ref_close.get(tk, 0),
+            "volume": lq["volume"] if lq else float(_tail[tk][1][-1]) if tk in _tail else 0,
             "gtgd": _pick_gtgd(tk),
             "nn_net": nn_net,
             "nn_buy": nn_bs.get("buy"),
@@ -437,7 +439,7 @@ def render_money_flow_tab() -> None:
             f'</tr>'
         )
     _table_html += '</table>'
-    st.markdown(_table_html, unsafe_allow_html=True)
+    st.markdown(f'<div style="overflow-x:auto">{_table_html}</div>', unsafe_allow_html=True)
 
     st.markdown("")
 
@@ -554,7 +556,7 @@ def render_money_flow_tab() -> None:
             )
 
         _det_html += '</table>'
-        st.markdown(_det_html, unsafe_allow_html=True)
+        st.markdown(f'<div style="overflow-x:auto">{_det_html}</div>', unsafe_allow_html=True)
 
     # ── F4: Foreign flow deep dive — top mã + sector chart ───────────────
     st.markdown("---")
