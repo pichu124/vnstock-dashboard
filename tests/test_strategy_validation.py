@@ -332,10 +332,15 @@ def test_health_decayed_by_floor(monkeypatch):
 # ── Món 2: check_strategy_decay ──────────────────────────────────────────────
 
 
+def _only_short(active):
+    """get_active_family khi chỉ tầng ngắn có chiến lược."""
+    return lambda tier="short": active if tier == "short" else None
+
+
 def test_check_decay_demotes_active(monkeypatch):
     rec: list = []
     monkeypatch.setattr(vs.mem, "get_active_family",
-                        lambda: {"id": 7, "name": "family-x v1"})
+                        _only_short({"id": 7, "name": "family-x v1"}))
     _patch_health(monkeypatch, {"n": 12, "win_rate": 0.20, "avg_pnl": -2.0}, 0.60)
     monkeypatch.setattr(vs.mem, "update_strategy_status",
                         lambda sid, st: rec.append((sid, st)))
@@ -346,7 +351,7 @@ def test_check_decay_demotes_active(monkeypatch):
 
 def test_check_decay_monitoring_no_demote(monkeypatch):
     rec: list = []
-    monkeypatch.setattr(vs.mem, "get_active_family", lambda: {"id": 7, "name": "x"})
+    monkeypatch.setattr(vs.mem, "get_active_family", _only_short({"id": 7, "name": "x"}))
     _patch_health(monkeypatch, {"n": 12, "win_rate": 0.45, "avg_pnl": 0.1}, 0.60)
     monkeypatch.setattr(vs.mem, "update_strategy_status",
                         lambda sid, st: rec.append((sid, st)))
@@ -356,7 +361,7 @@ def test_check_decay_monitoring_no_demote(monkeypatch):
 
 def test_check_decay_apply_false_reports_only(monkeypatch):
     rec: list = []
-    monkeypatch.setattr(vs.mem, "get_active_family", lambda: {"id": 7, "name": "x"})
+    monkeypatch.setattr(vs.mem, "get_active_family", _only_short({"id": 7, "name": "x"}))
     _patch_health(monkeypatch, {"n": 12, "win_rate": 0.20, "avg_pnl": -2.0}, 0.60)
     monkeypatch.setattr(vs.mem, "update_strategy_status",
                         lambda sid, st: rec.append((sid, st)))
@@ -365,9 +370,9 @@ def test_check_decay_apply_false_reports_only(monkeypatch):
 
 
 def test_check_decay_guards(monkeypatch):
-    monkeypatch.setattr(vs.mem, "get_active_family", lambda: None)
+    monkeypatch.setattr(vs.mem, "get_active_family", _only_short(None))
     assert vs.check_strategy_decay() is None            # không có active
-    monkeypatch.setattr(vs.mem, "get_active_family", lambda: {"id": 7})
+    monkeypatch.setattr(vs.mem, "get_active_family", _only_short({"id": 7}))
     monkeypatch.setenv("VNSTOCK_STRATEGY_DECAY", "0")   # kill switch
     assert vs.check_strategy_decay() is None
 

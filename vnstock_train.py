@@ -28,7 +28,7 @@ import re
 import sys
 import time
 import traceback
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -505,6 +505,9 @@ def strategy_loop(
                     print(f"     exit mix: TP {_mix.get('tp', 0):.0%} · "
                           f"SL {_mix.get('sl', 0):.0%} · "
                           f"hết hạn {_mix.get('expire', 0):.0%}")
+                if _miss := metrics.get("n_no_fill"):
+                    print(f"     không khớp: {_miss} lệnh giá không về tới entry "
+                          "(không tính vào expectancy)")
                 if _note := metrics.get("tune_note"):
                     # Phân biệt "tune không tìm được ứng viên tốt hơn" (LÀNH
                     # MẠNH) với "chưa đủ lệnh để chấm" (thiếu bằng chứng).
@@ -538,32 +541,17 @@ def strategy_loop(
 STALE_GRACE_DAYS = 10
 
 
-def _grade_rec(post, entry: float, tp: float, sl: float) -> tuple[float, str]:
-    """Walk-forward các bar sau ngày tạo rec (lệnh MUA) → (exit_price, hit).
-
-    Bar chứa CẢ TP lẫn SL → thứ tự theo `_bar_high_first` (heuristic
-    nautilus: cực trị gần open chạm trước); không quyết được → SL thắng
-    (pessimistic). PnL rec thật vẫn GROSS (convention DB không đổi —
+def _grade_rec(post, entry: float, tp: float, sl: float) -> tuple:
+    """Chấm một lệnh MUA trên các bar sau ngày tạo ⇒ (giá thoát, kết quả, giá
+    khớp). Cùng luật khớp/thoát với backtest (`walk_limit_order`); chưa khớp ⇒
+    (None, "no_fill", None). PnL rec thật vẫn GROSS (convention DB không đổi —
     backtest thì đã trừ phí, xem _cost_roundtrip_pct)."""
-    from vnstock_strategy import _bar_high_first
+    from vnstock_strategy import walk_limit_order
 
-    exit_price = float(post["close"].iloc[-1])
-    hit = "expire"
     if entry <= 0:
-        return exit_price, hit
-    for _, bar in post.iterrows():
-        hi, lo = float(bar["high"]), float(bar["low"])
-        sl_hit = sl > 0 and lo <= sl
-        tp_hit = tp > 0 and hi >= tp
-        if sl_hit and tp_hit:
-            if _bar_high_first(bar):        # high (TP) chạm trước
-                return tp, "tp"
-            return sl, "sl"
-        if sl_hit:
-            return sl, "sl"
-        if tp_hit:
-            return tp, "tp"
-    return exit_price, hit
+        return float(post["close"].iloc[-1]), "expire", None
+    fill, exit_price, hit = walk_limit_order(post, "buy", entry, tp, sl)
+    return exit_price, hit, fill
 
 
 # ── Lệnh mở xuyên qua ngày GDKHQ (06/10, ca GMD BUY @78 + thưởng 50%) ───────
@@ -634,7 +622,7 @@ _REBASE_BACKUP_ROOT = Path("data_warehouse") / "_meta" / "backup_rebase"
 
 
 def _anchor_from_rebase_backup(ticker: str, created: datetime) -> "tuple | None":
-    """(bar_date, close) — bar cuối ≤ ngày tạo lệnh trong bản sao lưu rebase
+    """(bar_date, close) — bar cuối ≤ `_signal_day` trong bản sao lưu rebase
     SỚM NHẤT có dấu thời gian sau lúc tạo lệnh. Không có/đọc hỏng ⇒ None."""
     tk = str(ticker or "").upper()
     try:
@@ -655,12 +643,19 @@ def _anchor_from_rebase_backup(ticker: str, created: datetime) -> "tuple | None"
         df = _read_ticker_dir(min(cands)[1], 0)
         if df.empty:
             return None
-        df = df[df["time"].dt.date <= created.date()]
+        df = df[df["time"].dt.date <= _signal_day(created)]
         if df.empty or not float(df["close"].iloc[-1]) > 0:
             return None
         return (df["time"].iloc[-1].date().isoformat(), float(df["close"].iloc[-1]))
     except Exception:
         return None
+
+
+def _signal_day(created: datetime):
+    """Ngày của bar tín hiệu; chỉ bar SAU ngày này được chấm. Tạo trước giờ mở cửa ⇒ phiên cùng
+    ngày là bar KẾ, đúng như backtest. Tạo trong phiên thì bar đó có phần giá xảy ra trước khi có
+    lệnh nên bỏ."""
+    return created.date() - timedelta(days=1 if created.hour < 9 else 0)
 
 
 def _corp_action_plan(rec: dict, hist, tcol, created: datetime, *,
@@ -677,7 +672,7 @@ def _corp_action_plan(rec: dict, hist, tcol, created: datetime, *,
     # không treo, không quy đổi). Neo vẫn chụp ở emit — bật lại là dùng được.
     if os.environ.get("VNSTOCK_REC_GDKHQ_HOLD", "1") == "0":
         return {"mode": "normal"}
-    cdate = created.date().isoformat()
+    cdate = _signal_day(created).isoformat()
     upto = hist[tcol <= cdate]
     anchor_bar = ((tcol.loc[upto.index[-1]], float(upto["close"].iloc[-1]))
                   if not upto.empty else None)
@@ -693,7 +688,7 @@ def _corp_action_plan(rec: dict, hist, tcol, created: datetime, *,
             factor = float(now_c.iloc[-1]) / float(anchor["close"])
     ref_k = ((anchor or {}).get("close")
              or (anchor_bar[1] if anchor_bar else float(hist["close"].iloc[-1])))
-    events = _material_exdates(rec["ticker"], created.date(), _date.today(), ref_k)
+    events = _material_exdates(rec["ticker"], _signal_day(created), _date.today(), ref_k)
 
     if factor is not None and abs(factor - 1.0) > _basis_tol():
         if len(events) > 1:
@@ -783,7 +778,7 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
     from vnstock_strategy import _load_history
 
     open_recs = mem.open_recommendations()
-    summary = {"closed": 0, "still_open": 0, "stale": 0,
+    summary = {"closed": 0, "still_open": 0, "stale": 0, "no_fill": 0,
                "held": 0, "corp_action": 0}
 
     def _cal(horizon: int) -> int:
@@ -808,6 +803,25 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
             return True
         return False
 
+    def _close(rec: dict, exit_price, hit: str, fill, f: float = 1.0) -> None:
+        """Đóng theo kết quả chấm; `f` = hệ số rebase, đưa giá về cơ sở của
+        entry trong sổ ⇒ pnl đúng. Không khớp ⇒ đóng không giá."""
+        notes = []
+        if f != 1.0:
+            notes.append(f"mốc quy đổi ×{f:.4f} — kho đã rebase sau sự kiện quyền")
+        if hit == "no_fill":
+            notes.append("giá không về tới entry trong cả cửa sổ — lệnh không khớp")
+            mem.close_recommendation(rec["id"], exit_price=None, hit_target=hit,
+                                     notes="; ".join(notes))
+            summary["no_fill"] += 1
+            return
+        if fill and fill != float(rec["entry_price"] or 0) * f:
+            notes.append(f"khớp @{fill / f:.2f} (mở cửa dưới entry)")
+        mem.close_recommendation(rec["id"], exit_price=exit_price / f, hit_target=hit,
+                                 notes="; ".join(notes),
+                                 fill_price=fill / f if fill else None)
+        summary["closed"] += 1
+
     for r in open_recs:
         try:
             created = datetime.fromisoformat(r["created_at"])
@@ -822,7 +836,9 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
         # backtest (đó chính là phép so mà mục theo dõi #32 dựa vào).
         # Chi phí: thêm 1 lần đọc kho cho mỗi lệnh đang mở (~10 lệnh) — không
         # đáng kể cạnh sync/screener.
-        hist = _load_history(r["ticker"], days=_cal(horizon) + 10)
+        # Cửa sổ đọc phải phủ TUỔI lệnh: chấm trễ mà đọc theo horizon thì các
+        # phiên đầu rơi mất và `head(horizon)` lấy nhầm phiên về sau (23/12).
+        hist = _load_history(r["ticker"], days=max(_cal(horizon), age_days) + 10)
         if hist.empty:
             if not _maybe_stale(r, age_days, horizon):
                 summary["still_open"] += 1
@@ -832,7 +848,7 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
             tcol = hist["time"].dt.date.astype(str)
         except Exception:
             continue
-        post = hist[tcol > created.date().isoformat()].head(horizon)
+        post = hist[tcol > _signal_day(created).isoformat()].head(horizon)
         if post.empty:
             if not _maybe_stale(r, age_days, horizon):
                 summary["still_open"] += 1
@@ -848,11 +864,9 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
             pre = (post[tcol.loc[post.index] < plan["cut"].isoformat()]
                    if plan["mode"] == "pre_event" else post.iloc[0:0])
             if not pre.empty:
-                exit_price, hit = _grade_rec(pre, entry, tp, sl)
-                if hit != "expire" or len(pre) >= horizon:
-                    mem.close_recommendation(r["id"], exit_price=exit_price,
-                                             hit_target=hit)
-                    summary["closed"] += 1
+                exit_price, hit, fill = _grade_rec(pre, entry, tp, sl)
+                if hit not in ("expire", "no_fill") or len(pre) >= horizon:
+                    _close(r, exit_price, hit, fill)
                     continue
             if age_days >= _cal(horizon) + STALE_GRACE_DAYS:
                 mem.close_recommendation(r["id"], exit_price=None,
@@ -863,29 +877,22 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
                 summary["held"] += 1
             continue
         f = float(plan.get("factor") or 1.0)
-        exit_price, hit = _grade_rec(post, entry * f, tp * f, sl * f)
-        exit_price = exit_price / f        # về cơ sở của entry trong sổ ⇒ pnl đúng
+        exit_price, hit, fill = _grade_rec(post, entry * f, tp * f, sl * f)
         # VẾT 19/08 — lỗi số liệu nặng nhất của sổ lệnh: `head(horizon)` trả
         # về ÍT hơn horizon bar khi chưa đủ phiên, mà `_grade_rec` vẫn chấm
         # "expire" tại close của bar CUỐI CÙNG CÓ SẴN. Lệnh 20 phiên bị chốt ở
         # ~bar 14 (−30%), lệnh 5 phiên ở ~bar 3-4 (−20%…−40%) — và đóng là
         # VĨNH VIỄN (không có đường mở lại). Chạm TP/SL thì đóng sớm là ĐÚNG
-        # (thoát thật); chỉ "expire" mới đòi đủ cửa sổ.
-        if hit == "expire" and len(post) < horizon:
+        # (thoát thật); chỉ "expire"/"no_fill" mới đòi đủ cửa sổ.
+        if hit in ("expire", "no_fill") and len(post) < horizon:
             if not _maybe_stale(r, age_days, horizon):
                 summary["still_open"] += 1
             continue
-        if plan["mode"] == "rebased":
-            mem.close_recommendation(
-                r["id"], exit_price=exit_price, hit_target=hit,
-                notes=f"mốc quy đổi ×{f:.4f} — kho đã rebase sau sự kiện quyền")
-        else:
-            mem.close_recommendation(r["id"], exit_price=exit_price, hit_target=hit)
-        summary["closed"] += 1
+        _close(r, exit_price, hit, fill, f)
 
     if verbose:
         print(
-            f"[reconcile] closed={summary['closed']} "
+            f"[reconcile] closed={summary['closed']} no_fill={summary['no_fill']} "
             f"stale={summary['stale']} still_open={summary['still_open']} "
             f"held_gdkhq={summary['held']} corp_action={summary['corp_action']}"
         )
@@ -897,9 +904,10 @@ def reconcile_recommendations(verbose: bool = True) -> dict:
         decay = check_strategy_decay()
         if decay:
             summary["strategy_health"] = decay["state"]
-            if decay.get("applied") and verbose:
-                print(f"[reconcile] strategy #{decay['strategy_id']} DECAYED → "
-                      f"demoted: {'; '.join(decay['reasons'])}")
+            for tier, rep in decay["tiers"].items():
+                if rep["applied"] and verbose:
+                    print(f"[reconcile] strategy #{rep['strategy_id']} ({tier}) DECAYED → "
+                          f"demoted: {'; '.join(rep['reasons'])}")
     except Exception as e:
         if verbose:
             print(f"[reconcile] decay check skipped: {type(e).__name__}: {e}")

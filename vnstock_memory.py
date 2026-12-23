@@ -524,12 +524,15 @@ def close_recommendation(
     exit_price: Optional[float],
     hit_target: str,
     notes: str = "",
+    fill_price: Optional[float] = None,
 ) -> None:
     """Close an open rec with an outcome.
 
     `exit_price=None` records a non-priced close (e.g. hit_target="stale" for
     recs we can no longer fetch a price for — delisted tickers, covered
-    warrants); pnl is left NULL so these don't pollute win-rate stats.
+    warrants; "no_fill" — lệnh giới hạn chưa từng khớp); pnl is left NULL so
+    these don't pollute win-rate stats. `fill_price` = giá khớp thật khi khác
+    entry (mở cửa đã rẻ hơn): pnl tính trên giá đó.
     """
     with _conn() as c:
         rec = c.execute(
@@ -537,7 +540,7 @@ def close_recommendation(
         ).fetchone()
         if not rec:
             return
-        entry = float(rec["entry_price"] or 0)
+        entry = float(fill_price or rec["entry_price"] or 0)
         if exit_price is None:
             pnl_pct = None
         else:
@@ -594,7 +597,7 @@ def recent_closed_recommendations(limit: int = 30) -> list[dict]:
 
 
 def outcome_distribution(strategy_id: Optional[int] = None) -> dict:
-    """Count closed recs by hit_target bucket (tp/sl/expire/superseded).
+    """Count closed recs by hit_target bucket (tp/sl/expire/no_fill/superseded).
 
     Skips superseded entries from win/loss aggregates because they were
     closed administratively, not by market outcome.

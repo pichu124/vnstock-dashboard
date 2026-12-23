@@ -51,7 +51,8 @@ class _FakeMem:
         done = {c["id"] for c in self.closed}
         return [r for r in self.recs if r["id"] not in done]
 
-    def close_recommendation(self, rid, exit_price=None, hit_target=None, notes=""):
+    def close_recommendation(self, rid, exit_price=None, hit_target=None, notes="",
+                             fill_price=None):
         self.closed.append({"id": rid, "exit": exit_price, "hit": hit_target,
                             "notes": notes})
 
@@ -416,8 +417,10 @@ def test_telegram_closed_today_does_not_print_zero_pnl_for_unpriced_closes(monke
     monkeypatch.setattr(vm, "recent_closed_recommendations", lambda limit=20: [
         {"ticker": "GMD", "closed_at": today, "hit_target": "corp_action",
          "pnl_pct": None},
+        {"ticker": "HPG", "closed_at": today, "hit_target": "no_fill", "pnl_pct": None},
         {"ticker": "FPT", "closed_at": today, "hit_target": "tp", "pnl_pct": 4.2}])
     out = tg._closed_today_block()
+    assert "🚫 <b>HPG</b>: không khớp lệnh" in out
     assert "⏸ <b>GMD</b>: không chấm (corp_action)" in out
     assert "<b>FPT</b>: +4.20% (tp)" in out
 

@@ -31,6 +31,11 @@ def _future(*bars):
     return pd.DataFrame([_bar(*b) for b in bars])
 
 
+# Bar đầu: lệnh giới hạn @100 khớp ngay ở open, chưa chạm gì — thứ tự TP/SL
+# trong bar chỉ có nghĩa khi đã có vị thế (luật khớp 23/12).
+_FILLED = (100, 101, 99, 100)
+
+
 def _sig(action="buy", entry=100.0, tp=110.0, sl=95.0):
     return {"action": action, "entry": entry, "tp": tp, "sl": sl,
             "confidence": 0.5}
@@ -76,10 +81,10 @@ def test_bar_high_first_heuristic():
 
 def test_buy_bar_hits_both_open_decides():
     # bar chứa CẢ TP(110) lẫn SL(95): open 109 sát high → TP chạm trước
-    pnl, reason = vs._simulate_trade(_future((109, 111, 94, 95)), _sig())
+    pnl, reason = vs._simulate_trade(_future(_FILLED, (109, 111, 94, 95)), _sig())
     assert reason == "tp" and pnl == pytest.approx(10.0 - 0.4)
     # open 96 sát low → SL chạm trước
-    pnl, reason = vs._simulate_trade(_future((96, 111, 94, 110)), _sig())
+    pnl, reason = vs._simulate_trade(_future(_FILLED, (96, 111, 94, 110)), _sig())
     assert reason == "sl" and pnl == pytest.approx(-5.0 - 0.4)
 
 
@@ -93,25 +98,25 @@ def test_sell_bar_hits_both_symmetric():
     # sell: SL phía TRÊN (105), TP phía DƯỚI (90)
     sig = _sig(action="sell", entry=100.0, tp=90.0, sl=105.0)
     # open sát low → low (TP) chạm trước
-    pnl, reason = vs._simulate_trade(_future((91, 106, 89, 105)), sig)
+    pnl, reason = vs._simulate_trade(_future(_FILLED, (91, 106, 89, 105)), sig)
     assert reason == "tp" and pnl == pytest.approx((100 / 90 - 1) * 100 - 0.4)
     # open sát high → high (SL) chạm trước
-    pnl, reason = vs._simulate_trade(_future((104, 106, 89, 90)), sig)
+    pnl, reason = vs._simulate_trade(_future(_FILLED, (104, 106, 89, 90)), sig)
     assert reason == "sl"
 
 
 def test_grade_rec_adaptive_and_pessimistic():
     # reconcile rec thật dùng CÙNG heuristic nhưng pnl GROSS (exit=giá đích)
-    post = _future((109, 111, 94, 95))
-    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (110.0, "tp")
-    post = _future((96, 111, 94, 110))
-    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (95.0, "sl")
+    post = _future(_FILLED, (109, 111, 94, 95))
+    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (110.0, "tp", 100.0)
+    post = _future(_FILLED, (96, 111, 94, 110))
+    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (95.0, "sl", 100.0)
     post = pd.DataFrame([{"high": 111.0, "low": 94.0, "close": 95.0}])
-    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (95.0, "sl")
+    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (95.0, "sl", 100.0)
     # không chạm gì → expire tại close cuối; entry 0 → expire luôn
     post = _future((100, 103, 99, 102))
-    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (102.0, "expire")
-    assert vt._grade_rec(post, 0.0, 110.0, 95.0) == (102.0, "expire")
+    assert vt._grade_rec(post, 100.0, 110.0, 95.0) == (102.0, "expire", 100.0)
+    assert vt._grade_rec(post, 0.0, 110.0, 95.0) == (102.0, "expire", None)
 
 
 # ── Món 3: suggest_position_size ─────────────────────────────────────────────

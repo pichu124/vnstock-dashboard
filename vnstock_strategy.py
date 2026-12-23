@@ -325,6 +325,11 @@ def _validate_ast(code: str) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             raise StrategyValidationError("Import statements are not allowed")
 
+        # `case pd.DataFrame(to_csv=f)` lấy method mà không sinh nút Attribute
+        # ⇒ vòng qua mọi luật thuộc tính bên dưới (23/12).
+        if isinstance(node, ast.Match):
+            raise StrategyValidationError("Câu lệnh `match` không được phép")
+
         # No forbidden name access. `_FORBIDDEN_MODULES` nay ĐƯỢC DÙNG THẬT —
         # trước 06/08 nó chỉ nằm đó cho đẹp (audit: dead code).
         if isinstance(node, ast.Name):
@@ -727,9 +732,10 @@ def _validate_signal_output(out: dict) -> dict:
     def _f(k: str, default: float = 0.0) -> float:
         v = out.get(k, default)
         try:
-            return float(v) if v is not None else default
+            f = float(v) if v is not None else default
         except (TypeError, ValueError):
             return default
+        return f if math.isfinite(f) else default
 
     return {
         "action":     action,
@@ -968,55 +974,74 @@ def _bar_high_first(bar) -> "bool | None":
     return abs(hi - o) < abs(lo - o)
 
 
+# Luật khớp lệnh dùng để chấm — đổi luật thì TĂNG số này. Kiểm định lưu trong DB
+# mang theo số của lúc chấm, nên verdict cũ tự lộ là "chấm theo luật cũ".
+#   1 (trước 23/12): mọi lệnh khớp ngay ở entry, thủng SL thoát đúng SL.
+#   2: entry là lệnh giới hạn sống từ bar kế tiếp, gap qua SL thoát ở open.
+FILL_RULE = 2
+
+
+def walk_limit_order(future: pd.DataFrame, action: str, entry: float, tp: float,
+                     sl: float) -> "tuple[float | None, float | None, str]":
+    """Đi qua các bar SAU bar tín hiệu ⇒ (giá khớp, giá thoát, lý do).
+
+    MỘT luật cho backtest và lệnh thật. Lệnh giới hạn khớp ở bar đầu tiên giá
+    về tới entry (mở cửa đã tốt hơn thì khớp ở open); không về tới ⇒
+    (None, None, "no_fill"). Mở cửa dưới SL ⇒ thoát ở open. TP luôn thoát đúng
+    TP. Bar chứa CẢ TP lẫn SL ⇒ `_bar_high_first`, không quyết được thì SL.
+    Bar khớp do nhúng trong phiên: TP chỉ tính khi đáy tới TRƯỚC đỉnh, vì đỉnh
+    trước đó xảy ra lúc chưa có lệnh. "sell" là ảnh gương."""
+    buy = action == "buy"
+    side = 1 if buy else -1                 # nhân dấu ⇒ so sánh như lệnh mua
+    eps = 1e-9 * abs(entry)                 # mốc nhân hệ số rebase lệch 1 ulp: chạm vẫn là chạm
+    fill = None
+    for _, bar in future.iterrows():
+        hi, lo = float(bar["high"]), float(bar["low"])
+        best, worst = (hi, lo) if buy else (lo, hi)
+        o = float(bar.get("open", float("nan")))
+        start = o if o > 0 else None        # NaN cũng rơi vào None
+        dipped = False                      # khớp GIỮA bar này
+        if fill is None:
+            if not side * worst <= side * entry + eps:
+                continue
+            dipped = start is None or side * start > side * entry
+            fill = start = entry if dipped else start
+        high_first = _bar_high_first(bar)
+        best_first = high_first is buy
+        worst_first = high_first is (not buy)
+        sl_hit = sl > 0 and side * worst <= side * sl + eps
+        tp_hit = tp > 0 and side * best >= side * tp - eps and (worst_first or not dipped)
+        if sl_hit and start is not None and side * start <= side * sl:
+            return fill, start, "sl"
+        if tp_hit and (best_first or not sl_hit):
+            return fill, tp, "tp"
+        if sl_hit:
+            return fill, sl, "sl"
+    if fill is None:
+        return None, None, "no_fill"
+    return fill, float(future["close"].iloc[-1]), "expire"
+
+
 def _simulate_trade(future: pd.DataFrame, sig: dict) -> tuple[float, str]:
-    """Walk forward the next N bars. Return (pnl_pct NET sau phí, reason).
-
-    Bar chứa CẢ TP lẫn SL → thứ tự theo `_bar_high_first` (cực trị gần open
-    chạm trước); không quyết được → SL thắng (pessimistic như trước)."""
-    entry = sig["entry"]
-    tp    = sig["tp"]
-    sl    = sig["sl"]
-    if entry <= 0 or future.empty:
+    """(pnl_pct NET sau phí, lý do) của một tín hiệu — khớp/thoát theo
+    `walk_limit_order`; không khớp ⇒ (0.0, "no_fill"), không phải một lệnh."""
+    if sig["entry"] <= 0 or future.empty:
         return 0.0, "no_data"
-    last = float(future["close"].iloc[-1])
-    cost = _cost_roundtrip_pct()
-
-    # Long-only for now (action=buy). action=sell handled symmetrically.
-    if sig["action"] == "buy":
-        for _, bar in future.iterrows():
-            hi, lo = float(bar["high"]), float(bar["low"])
-            sl_hit = sl > 0 and lo <= sl
-            tp_hit = tp > 0 and hi >= tp
-            if sl_hit and tp_hit:
-                if _bar_high_first(bar):        # high (TP) chạm trước
-                    return ((tp / entry) - 1) * 100 - cost, "tp"
-                return ((sl / entry) - 1) * 100 - cost, "sl"
-            if sl_hit:
-                return ((sl / entry) - 1) * 100 - cost, "sl"
-            if tp_hit:
-                return ((tp / entry) - 1) * 100 - cost, "tp"
-        return ((last / entry) - 1) * 100 - cost, "expire"
-    if sig["action"] == "sell":
-        for _, bar in future.iterrows():
-            hi, lo = float(bar["high"]), float(bar["low"])
-            sl_hit = sl > 0 and hi >= sl        # sell: SL phía TRÊN
-            tp_hit = tp > 0 and lo <= tp        # sell: TP phía DƯỚI
-            if sl_hit and tp_hit:
-                if _bar_high_first(bar) is False:   # low (TP) chạm trước
-                    return ((entry / tp) - 1) * 100 - cost, "tp"
-                return ((entry / sl) - 1) * 100 - cost, "sl"
-            if sl_hit:
-                return ((entry / sl) - 1) * 100 - cost, "sl"
-            if tp_hit:
-                return ((entry / tp) - 1) * 100 - cost, "tp"
-        return ((entry / last) - 1) * 100 - cost, "expire"
-    return 0.0, "hold"
+    if sig["action"] not in ("buy", "sell"):
+        return 0.0, "hold"
+    fill, exit_, reason = walk_limit_order(
+        future, sig["action"], sig["entry"], sig["tp"], sig["sl"])
+    if fill is None:
+        return 0.0, reason
+    gross = exit_ / fill if sig["action"] == "buy" else fill / exit_
+    return (gross - 1) * 100 - _cost_roundtrip_pct(), reason
 
 
 def backtest(code: str, cfg: BacktestConfig) -> dict:
     """Walk-forward backtest. Returns metrics dict."""
     trades: list[dict] = []
     errors: list[str] = []
+    n_no_fill = 0
 
     for ticker in cfg.universe:
         hist = _load_history(ticker, days=cfg.lookback_days + cfg.horizon_days + 30)
@@ -1024,7 +1049,7 @@ def backtest(code: str, cfg: BacktestConfig) -> dict:
             continue
         # Walk forward in step_days increments
         max_start = len(hist) - cfg.window_size - cfg.horizon_days
-        for i in range(0, max_start, cfg.step_days):
+        for i in range(0, max_start + 1, cfg.step_days):
             window = hist.iloc[i:i + cfg.window_size].reset_index(drop=True)
             future = hist.iloc[i + cfg.window_size:
                                i + cfg.window_size + cfg.horizon_days].reset_index(drop=True)
@@ -1037,6 +1062,9 @@ def backtest(code: str, cfg: BacktestConfig) -> dict:
             if sig["action"] == "hold" or sig["entry"] <= 0:
                 continue
             pnl, reason = _simulate_trade(future, sig)
+            if reason == "no_fill":        # không có vị thế ⇒ đếm, không tính
+                n_no_fill += 1
+                continue
             trades.append({
                 "ticker":     ticker,
                 "start_idx":  i,
@@ -1049,6 +1077,7 @@ def backtest(code: str, cfg: BacktestConfig) -> dict:
     if not trades:
         return {
             "n_trades":      0,
+            "n_no_fill":     n_no_fill,
             "win_rate":      None,
             "avg_return":    None,
             "sharpe":        None,
@@ -1069,6 +1098,7 @@ def backtest(code: str, cfg: BacktestConfig) -> dict:
 
     return {
         "n_trades":     int(len(trades)),
+        "n_no_fill":    n_no_fill,
         "win_rate":     float(len(wins) / len(pnls)),
         "avg_return":   float(pnls.mean()),
         "sharpe":       float(pnls.mean() / pnls.std()) if pnls.std() > 0 else 0.0,
@@ -1241,7 +1271,14 @@ def validate_backtest_quality(trades: list[dict]) -> "dict | None":
         "walk_forward": wf,
         "passed": not reasons,
         "reasons": reasons,
+        "fill_rule": FILL_RULE,
     }
+
+
+def graded_by_old_rule(validation: "dict | None") -> bool:
+    """Kiểm định lưu trong DB chấm bằng luật khớp lệnh CŨ (dễ dãi hơn)? Chỉ để
+    NÓI RA — vòng train kế tiếp tự backtest lại chiến lược active."""
+    return bool(validation) and (validation.get("fill_rule") or 1) < FILL_RULE
 
 
 def _validation_ok(metrics: dict) -> bool:
@@ -1330,22 +1367,30 @@ def strategy_health(strategy_id: int) -> dict:
 
 
 def check_strategy_decay(apply: bool = True) -> "dict | None":
-    """Đánh giá sức khỏe chiến lược active; state=decayed và ``apply`` →
-    demote (status='decayed') để lần train sau cold-start bản mới. Zero LLM,
-    chỉ SQL — an toàn gọi sau mỗi lần reconciler đóng rec. Trả report hoặc
-    None (không có active / kill switch VNSTOCK_STRATEGY_DECAY=0)."""
+    """Đánh giá sức khỏe chiến lược active CỦA MỌI TẦNG; state=decayed và
+    ``apply`` → demote (status='decayed') để lần train sau cold-start bản mới.
+    Zero LLM, chỉ SQL — an toàn gọi sau mỗi lần reconciler đóng rec. Trả report
+    của tầng NẶNG NHẤT kèm ``tiers`` = {tầng: report}, hoặc None (không có
+    active / kill switch VNSTOCK_STRATEGY_DECAY=0)."""
     if os.environ.get("VNSTOCK_STRATEGY_DECAY", "1") == "0":
         return None
-    active = mem.get_active_family()
-    if not active:
+    tiers: dict[str, dict] = {}
+    for tier in TIER_CONFIGS:
+        active = mem.get_active_family(tier=tier)
+        if not active:
+            continue
+        health = strategy_health(active["id"])
+        report = {"strategy_id": active["id"], "name": active.get("name"),
+                  "applied": False, **health}
+        if health["state"] == "decayed" and apply:
+            mem.update_strategy_status(active["id"], "decayed")
+            report["applied"] = True
+        tiers[tier] = report
+    if not tiers:
         return None
-    health = strategy_health(active["id"])
-    report = {"strategy_id": active["id"], "name": active.get("name"),
-              "applied": False, **health}
-    if health["state"] == "decayed" and apply:
-        mem.update_strategy_status(active["id"], "decayed")
-        report["applied"] = True
-    return report
+    severity = ("insufficient", "healthy", "monitoring", "decayed")
+    worst = max(tiers.values(), key=lambda r: severity.index(r["state"]))
+    return {**worst, "tiers": tiers}
 
 
 # ── Khối lượng gợi ý fixed-risk (DONE 2026-07-14, ý tưởng nautilus ─────────
@@ -1586,6 +1631,8 @@ YÊU CẦU CHẤT LƯỢNG (non-trivial — đừng chỉ MA crossover thuần)
 5) **ENTRY PRICE THỰC TẾ**:
    - entry = close hiện tại HOẶC pullback target gần (close * 0.99)
    - Không entry = high của bar (không khả thi)
+   - entry là LỆNH GIỚI HẠN đặt từ phiên SAU: giá không về tới entry trong horizon
+     → không khớp, không tính là lệnh (đặt quá thấp = gần như không có lệnh)
 
 ═══════════════════════════════════════════════════════════════
 TRÁNH ĐIỀU KIỆN MÂU THUẪN (lý do strategy thường ra 0 trades)
@@ -1720,7 +1767,8 @@ YÊU CẦU CHẤT LƯỢNG (nếu approach trước thiếu):
 2) **Regime filter**: slope MA50 hoặc volatility filter — return hold khi không phù hợp
 3) **ATR-based stops**: sl = entry - sl_atr_mult * ATR; tp = entry + tp_atr_mult * ATR (R:R ≥ 1.5)
 4) **Confidence calibration**: phản ánh chất lượng signal (0.4 base + bonus theo confluence count)
-5) **Entry thực tế**: entry = close hoặc pullback gần, KHÔNG phải high của bar
+5) **Entry thực tế**: entry = close hoặc pullback gần, KHÔNG phải high của bar; đó là
+   LỆNH GIỚI HẠN đặt từ phiên sau, giá không về tới thì không khớp và không tính là lệnh
 
 Cách tiếp cận thay thế GỢI Ý (chọn 1, khác approach trước):
 - Mean reversion: Bollinger lower band + RSI oversold exit + volume spike
@@ -2046,11 +2094,7 @@ def _cold_start(
     if not candidates:
         return None, {"error": "no agent produced valid strategy on cold-start"}
 
-    # Pick best by expectancy; fallback to most trades if all expectancy ≤ 0
-    best = max(candidates, key=lambda c: (
-        c[3].get("expectancy") or -999,
-        c[3].get("n_trades") or 0,
-    ))
+    best = _best_by_expectancy(candidates, metrics_at=3)
     best_agent, code, params, metrics, ps, pe = best
     metrics = apply_selection_penalty(metrics, len(candidates))
 
@@ -2082,6 +2126,17 @@ def _cold_start(
     return sid, {**metrics, "cold_start_winner": best_agent, "cold_start_competitors": competitors}
 
 
+def _best_by_expectancy(candidates: list, metrics_at: int):
+    """Ứng viên expectancy cao nhất TRONG SỐ đủ sàn số lệnh; không ai đủ thì chọn
+    như thường (cổng adopt vẫn loại). Lọc SAU khi chọn thì một ứng viên 3 lệnh
+    ăn may thắng cuộc thi rồi bị loại, kéo theo ứng viên đủ mẫu bị bỏ."""
+    enough = [c for c in candidates
+              if (c[metrics_at].get("n_trades") or 0) >= MIN_TRADES_TO_VALIDATE]
+    return max(enough or candidates,
+               key=lambda c: (c[metrics_at].get("expectancy") or -999,
+                              c[metrics_at].get("n_trades") or 0))
+
+
 def _do_revise(
     agent, active, cfg, extra_agents: list | None = None
 ) -> tuple[Optional[int], dict]:
@@ -2110,6 +2165,9 @@ def _do_revise(
     if nt == 0:
         revise_reason = "0 trades — điều kiện signal không bao giờ trigger"
         diagnosis = "Strategy không sinh ra tín hiệu nào. Điều kiện entry quá khắt khe hoặc mâu thuẫn."
+        if n_miss := cur_metrics.get("n_no_fill"):
+            revise_reason = f"0 trades — {n_miss} lệnh đặt nhưng không khớp lần nào"
+            diagnosis = "Có tín hiệu nhưng entry đặt quá xa giá: thị trường không về tới trong horizon."
     elif was_stable and _is_degraded(family):
         revise_reason = (
             f"degradation sau khi ổn định — {N_DEGRADE_PERIODS} kỳ liên tiếp expectancy ≤ 0 "
@@ -2149,7 +2207,7 @@ def _do_revise(
         return None, {"error": "no valid revision from any agent"}
 
     # Competition: pick the candidate with highest expectancy
-    best = max(candidates, key=lambda c: c[3].get("expectancy") or -999)
+    best = _best_by_expectancy(candidates, metrics_at=3)
     best_agent, best_code, best_params, best_metrics, best_ps, best_pe = best
     best_metrics = apply_selection_penalty(best_metrics, len(candidates))
     competitors = [c[0] for c in candidates]
@@ -2215,10 +2273,7 @@ def _do_tune(agents: list, active: dict, cfg: BacktestConfig) -> tuple[Optional[
     if not candidates:
         return active["id"], {"error": "no agent produced valid tune"}
 
-    name, new_params, new_metrics = max(
-        candidates,
-        key=lambda c: c[2].get("expectancy") or -999,
-    )
+    name, new_params, new_metrics = _best_by_expectancy(candidates, metrics_at=2)
     new_metrics = apply_selection_penalty(new_metrics, len(candidates))
     cur_exp = cur_metrics.get("expectancy") or -999
     new_exp = new_metrics.get("expectancy") or -999
@@ -2298,6 +2353,44 @@ def develop_and_backtest(
 
 
 # ── Convert latest signal of best strategy → recommendation ────────────────
+def _scan_windows(universe: list[str], min_avg_volume: float,
+                  stats: dict) -> "dict[str, pd.DataFrame]":
+    """{mã: 60 bar cuối} của các mã đủ dữ liệu, đủ thanh khoản và có bar ở phiên
+    mới nhất TRONG KHO (kho trễ cả loạt thì vẫn quét); số mã bị bỏ ghi vào
+    `stats`. Chỉ số không mua được ⇒ không quét."""
+    from vnstock_auth import is_index_symbol
+    from vnstock_screener import market_sessions, stale_sessions
+
+    windows: dict[str, pd.DataFrame] = {}
+    for ticker in universe:
+        if is_index_symbol(ticker):
+            continue
+        hist = _load_history(ticker, days=120)
+        if hist.empty or len(hist) < 60:
+            stats["n_no_data"] += 1
+        elif hist["volume"].tail(30).mean() < min_avg_volume:
+            stats["n_low_vol"] += 1
+        else:
+            windows[ticker] = hist.tail(60).reset_index(drop=True)
+    if not windows:
+        return windows
+    last = {t: pd.Timestamp(w["time"].iloc[-1]).normalize() for t, w in windows.items()}
+    newest = max(last.values())
+    # VNINDEX nạp trước các mã ⇒ cắt lịch ở phiên mới nhất mã nào đó đã có;
+    # kho thiếu VNINDEX ⇒ so thẳng với phiên đó.
+    try:
+        sessions = market_sessions(Path("data_warehouse/prices"))
+    except Exception as e:
+        print(f"[strategy] ⚠ không đọc được lịch phiên VNINDEX ({type(e).__name__}: {e})")
+        sessions = pd.DatetimeIndex([])
+    sessions = sessions[sessions <= newest]
+    if not len(sessions):
+        sessions = pd.DatetimeIndex([newest])
+    fresh = {t: w for t, w in windows.items() if not stale_sessions(last[t], sessions)}
+    stats["n_stale"] = len(windows) - len(fresh)
+    return fresh
+
+
 def emit_recommendations(
     universe: list[str],
     max_recs: int = 5,
@@ -2312,6 +2405,10 @@ def emit_recommendations(
     threshold (default 100,000 shares) — illiquid stocks can't fill orders
     reliably at the signal price.
 
+    Mã có bar cuối KHÔNG phải phiên mới nhất trong kho thì bỏ (`n_stale`). Mỗi
+    chiến lược quét HẾT mã rồi mới lấy tín hiệu mạnh nhất (confidence giảm dần,
+    rồi theo mã); mã đã phát ở chiến lược trước trong cùng lượt thì không phát lại.
+
     Returns list of rec dicts. The last element (if list non-empty) may be
     replaced by a '_stats' sentinel — callers should ignore dicts without 'ticker'.
     Stats are always appended as the final element regardless of recs count.
@@ -2319,19 +2416,22 @@ def emit_recommendations(
     bests = mem.best_strategies(limit=3)
     if not bests:
         return [{"_stats": True, "reason": "no_validated_strategy",
-                 "n_scanned": 0, "n_no_data": 0, "n_low_vol": 0,
+                 "n_scanned": 0, "n_no_data": 0, "n_low_vol": 0, "n_stale": 0,
                  "n_executed": 0, "n_hold": 0, "n_buy": 0,
                  "n_errors": 0, "errors_sample": []}]
 
     stats = {"_stats": True, "n_scanned": len(universe),
-             "n_no_data": 0, "n_low_vol": 0, "n_executed": 0,
+             "n_no_data": 0, "n_low_vol": 0, "n_stale": 0, "n_executed": 0,
              "n_hold": 0, "n_buy": 0, "n_errors": 0}
     # Capture up to 5 distinct error signatures so the UI can surface them.
     # Without this, a strategy that throws on every ticker leaves 0 recs and
     # 0 visible diagnostics — see fail-silent issue in the scan UI.
     errors_seen: dict[str, str] = {}
     recs: list[dict] = []
+    windows = _scan_windows(universe, min_avg_volume, stats)
     for s in bests:
+        if len(recs) >= max_recs:
+            break
         code = s["code"]
         # Horizon theo TIER của chính chiến lược sinh rec — rec của tầng vị
         # thế phải sống 20 phiên, không phải 5 (reconcile đóng theo số này).
@@ -2344,17 +2444,9 @@ def emit_recommendations(
             params = json.loads(s.get("params_json") or "{}")
         except Exception:
             params = {}
-        for ticker in universe:
-            if len(recs) >= max_recs:
-                break
-            hist = _load_history(ticker, days=120)
-            if hist.empty or len(hist) < 60:
-                stats["n_no_data"] += 1
-                continue
-            if hist["volume"].tail(30).mean() < min_avg_volume:
-                stats["n_low_vol"] += 1
-                continue
-            window = hist.tail(60).reset_index(drop=True)
+        emitted = {r["ticker"] for r in recs}
+        buys: list[tuple[str, dict]] = []
+        for ticker, window in windows.items():
             try:
                 raw = EXECUTOR.run(code, window, params)
                 sig = _validate_signal_output(raw)
@@ -2368,11 +2460,15 @@ def emit_recommendations(
             if sig["action"] != "buy" or sig["entry"] <= 0:
                 stats["n_hold"] += 1
                 continue
+            stats["n_buy"] += 1
+            if ticker not in emitted:
+                buys.append((ticker, sig))
+        buys.sort(key=lambda b: (-b[1]["confidence"], b[0]))
+        for ticker, sig in buys[:max_recs - len(recs)]:
             entry  = _round_to_tick(sig["entry"], ticker)
             tp, sl, _ = _sanitize_targets(
                 sig["action"], entry, sig["tp"], sig["sl"], ticker
             )
-            stats["n_buy"] += 1
             # Close any prior open rec for this ticker — the new scan
             # supersedes it. Avoids duplicate rows piling up across scans.
             try:
@@ -2395,7 +2491,7 @@ def emit_recommendations(
             # tối trước GDKHQ thì lượt chấm kế tiếp đã thấy sự kiện, không còn
             # chụp được trạng thái sạch (vnstock_train._corp_action_plan).
             try:
-                _last = hist.iloc[-1]
+                _last = windows[ticker].iloc[-1]
                 mem.set_basis_anchor(
                     rec_id, pd.Timestamp(_last["time"]).date().isoformat(),
                     float(_last["close"]))
@@ -2410,8 +2506,6 @@ def emit_recommendations(
                 "rationale": f"Strategy #{s['id']}",
                 "strategy": s["name"],
             })
-        if len(recs) >= max_recs:
-            break
     stats["errors_sample"] = [
         {"error": msg, "example_ticker": tk} for msg, tk in errors_seen.items()
     ]
@@ -2429,9 +2523,9 @@ dữ liệu để có ý kiến chắc chắn'.
 
 Ticker: {ticker}
 Chỉ số kỹ thuật:
-  Giá đóng cửa : {close:,.0f} VND
+  Giá đóng cửa : {close}
   RSI(14)      : {rsi:.1f}  ({rsi_desc})
-  MA20         : {ma20:,.0f} ({vs_ma20_desc} {vs_ma20_pct:+.1f}%)
+  MA20         : {ma20} ({vs_ma20_desc} {vs_ma20_pct:+.1f}%)
   Volume/TB20  : {vol_ratio:.1f}x
   Xu hướng 5N  : {trend_5d:+.1f}%
 
@@ -2460,12 +2554,12 @@ QUY TẮC KHÔNG ĐƯỢC VI PHẠM:
 Ticker: {ticker} — Ngày phân tích: {date}
 
 === DỮ LIỆU KỸ THUẬT ===
-Giá hiện tại : {close:>12,.0f} VND
+Giá hiện tại : {close}
 RSI(14)      : {rsi:>10.1f}  ({rsi_desc})
-MA20         : {ma20:>12,.0f} VND  | Giá đang {vs_ma20_desc} MA20 ({vs_ma20_pct:+.1f}%)
+MA20         : {ma20}  | Giá đang {vs_ma20_desc} MA20 ({vs_ma20_pct:+.1f}%)
 Volume/TB20  : {vol_ratio:>10.1f}x
 Xu hướng 5N  : {trend_5d:>10.1f}%
-52W High/Low : {high_52w:,.0f} / {low_52w:,.0f} VND
+52W High/Low : {high_52w} / {low_52w}
 {pivots_block}
 === TÍN HIỆU TỪ AI STRATEGY ===
 Chiến lược   : {strategy_name}
@@ -2534,7 +2628,23 @@ def _ticker_indicators(df: pd.DataFrame) -> dict:
     }
 
 
-def _ticker_pivots(df: pd.DataFrame, close: float) -> str:
+def _is_points(ticker: str) -> bool:
+    """Chỉ số / HĐTL niêm yết theo ĐIỂM, không phải đồng."""
+    from vnstock_auth import is_futures_symbol, is_index_symbol
+    return is_index_symbol(ticker) or is_futures_symbol(ticker)
+
+
+def _fmt_level(v: Optional[float], ticker: str, unit: bool = True) -> str:
+    """Mức giá in vào prompt. Kho tính NGHÌN đồng: in thẳng `{:,.0f} VND` thì
+    26.650đ thành "27 VND" (23/12) ⇒ nhân 1.000 ở đúng chỗ in."""
+    if not v or v <= 0:
+        return "—"
+    if _is_points(ticker):
+        return f"{v:,.2f}" + (" điểm" if unit else "")
+    return f"{v * 1000:,.0f}" + (" VND" if unit else "")
+
+
+def _ticker_pivots(df: pd.DataFrame, close: float, ticker: str) -> str:
     """Compute 60-bar swing-pivot S/R for a single ticker.
 
     Returns a formatted block ready to paste into the analysis prompt.
@@ -2550,17 +2660,18 @@ def _ticker_pivots(df: pd.DataFrame, close: float) -> str:
         # Last ~60 bars excluding the latest 2 (avoid self-reference)
         h_window = high.tail(62).iloc[:-2] if len(high) >= 62 else high.iloc[:-2]
         l_window = low.tail(62).iloc[:-2]  if len(low)  >= 62 else low.iloc[:-2]
-        above = sorted({round(float(v), 0) for v in h_window if v > close})
-        below = sorted({round(float(v), 0) for v in l_window if v < close}, reverse=True)
+        ref = round(close, 2)               # so SAU khi làm tròn: mức trùng giá không phải S/R
+        above = sorted({r for v in h_window if (r := round(float(v), 2)) > ref})
+        below = sorted({r for v in l_window if (r := round(float(v), 2)) < ref}, reverse=True)
         r1 = above[0] if len(above) >= 1 else None
         r2 = above[1] if len(above) >= 2 else None
         s1 = below[0] if len(below) >= 1 else None
         s2 = below[1] if len(below) >= 2 else None
         parts = []
-        if s2 is not None: parts.append(f"S2={s2:,.0f}")
-        if s1 is not None: parts.append(f"S1={s1:,.0f}")
-        if r1 is not None: parts.append(f"R1={r1:,.0f}")
-        if r2 is not None: parts.append(f"R2={r2:,.0f}")
+        if s2 is not None: parts.append(f"S2={_fmt_level(s2, ticker, unit=False)}")
+        if s1 is not None: parts.append(f"S1={_fmt_level(s1, ticker, unit=False)}")
+        if r1 is not None: parts.append(f"R1={_fmt_level(r1, ticker, unit=False)}")
+        if r2 is not None: parts.append(f"R2={_fmt_level(r2, ticker, unit=False)}")
         if not parts:
             return ("Pivots S/R : ⚠️ Không có pivot rõ ràng — "
                     "KHÔNG suy đoán mức.\n")
@@ -2625,7 +2736,7 @@ def analyze_ticker(
         if not v or v <= 0:
             return "—", ""
         pct = (v / ref - 1) * 100
-        return f"{v:,.0f} VND", f"{pct:+.1f}%"
+        return _fmt_level(v, ticker), f"{pct:+.1f}%"
 
     tp_str, tp_pct = _price_str(tp, entry)
     sl_str, sl_pct = _price_str(sl, entry)
@@ -2670,21 +2781,22 @@ def analyze_ticker(
 
     # Compute swing pivots from the SAME df we used for indicators, so
     # AI can cite real S/R levels instead of guessing from memory.
-    _pivots_block = _ticker_pivots(df, close)
+    _pivots_block = _ticker_pivots(df, close, ticker)
 
     prompt = _TICKER_ANALYSIS_PROMPT.format(
         ticker=ticker,
         date=_date_cls.today().isoformat(),
-        close=close,
+        close=_fmt_level(close, ticker),
         rsi=rsi, rsi_desc=rsi_desc,
-        ma20=indic["ma20"], vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
+        ma20=_fmt_level(indic["ma20"], ticker), vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
         vol_ratio=indic["vol_ratio"],
         trend_5d=indic["trend_5d"],
-        high_52w=indic["high_52w"], low_52w=indic["low_52w"],
+        high_52w=_fmt_level(indic["high_52w"], ticker),
+        low_52w=_fmt_level(indic["low_52w"], ticker),
         pivots_block=_pivots_block,
         strategy_name=active["name"],
         action_upper=action_upper, confidence=conf,
-        entry_str=f"{entry:,.0f} VND" if entry else "—",
+        entry_str=_fmt_level(entry, ticker),
         tp_str=tp_str, tp_pct=tp_pct,
         sl_str=sl_str, sl_pct=sl_pct, rr=rr,
         news_block=_news_section,
@@ -2773,16 +2885,16 @@ def analyze_ticker_consensus(
     def _fmt_price(v: Optional[float], ref: float) -> str:
         if not v or v <= 0:
             return "—"
-        return f"{v:,.0f} VND ({(v/ref-1)*100:+.1f}%)"
+        return f"{_fmt_level(v, ticker)} ({(v/ref-1)*100:+.1f}%)"
 
     vote_prompt = _TICKER_VOTE_PROMPT.format(
         ticker=ticker,
-        close=close,
+        close=_fmt_level(close, ticker),
         rsi=rsi, rsi_desc=rsi_desc,
-        ma20=indic["ma20"], vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
+        ma20=_fmt_level(indic["ma20"], ticker), vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
         vol_ratio=indic["vol_ratio"], trend_5d=indic["trend_5d"],
         action_upper=action_upper,
-        entry_str=f"{entry:,.0f} VND" if entry else "—",
+        entry_str=_fmt_level(entry, ticker),
         tp_str=_fmt_price(tp, entry),
         sl_str=_fmt_price(sl, entry),
     )
@@ -2841,7 +2953,7 @@ def analyze_ticker_consensus(
             if not v or v <= 0:
                 return "—", ""
             pct = (v / ref - 1) * 100
-            return f"{v:,.0f} VND", f"{pct:+.1f}%"
+            return _fmt_level(v, ticker), f"{pct:+.1f}%"
 
         tp_str, tp_pct = _price_str(tp, entry)
         sl_str, sl_pct = _price_str(sl, entry)
@@ -2868,19 +2980,20 @@ def analyze_ticker_consensus(
         except Exception:
             pass
 
-        _pivots_block_c = _ticker_pivots(df, close)
+        _pivots_block_c = _ticker_pivots(df, close, ticker)
         analysis_prompt = _TICKER_ANALYSIS_PROMPT.format(
             ticker=ticker,
             date=_date_cls.today().isoformat(),
-            close=close,
+            close=_fmt_level(close, ticker),
             rsi=rsi, rsi_desc=rsi_desc,
-            ma20=indic["ma20"], vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
+            ma20=_fmt_level(indic["ma20"], ticker), vs_ma20_desc=vs_ma20_desc, vs_ma20_pct=vs_ma20_pct,
             vol_ratio=indic["vol_ratio"], trend_5d=indic["trend_5d"],
-            high_52w=indic["high_52w"], low_52w=indic["low_52w"],
+            high_52w=_fmt_level(indic["high_52w"], ticker),
+            low_52w=_fmt_level(indic["low_52w"], ticker),
             pivots_block=_pivots_block_c,
             strategy_name=active["name"],
             action_upper=action_upper, confidence=conf,
-            entry_str=f"{entry:,.0f} VND" if entry else "—",
+            entry_str=_fmt_level(entry, ticker),
             tp_str=tp_str, tp_pct=tp_pct,
             sl_str=sl_str, sl_pct=sl_pct, rr=rr,
             news_block=_news_section_c,

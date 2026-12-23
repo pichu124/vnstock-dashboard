@@ -88,6 +88,15 @@ def render_strategy_panel() -> None:
                         if _bt0 and _bt0.get("metrics_json") else {}
                     )
                     _val = _bt_metrics.get("validation")
+                    from vnstock_strategy import graded_by_old_rule as _old_rule
+                    if _old_rule(_val):
+                        st.warning(
+                            "Kết quả backtest này chấm theo luật cũ (coi như lệnh nào cũng "
+                            "khớp ở entry) nên đẹp hơn thật — chạy lại backtest: "
+                            "**Full training** hoặc chờ lượt train đêm.", icon="🕰")
+                    if _miss := _bt_metrics.get("n_no_fill"):
+                        st.caption(f"Không khớp (backtest): {_miss} lệnh — giá không về "
+                                   "tới entry, không tính vào expectancy.")
                     # Exit mix — "TP 0%" nói thẳng điều mà p-value nói vòng:
                     # chốt lời không với tới được thì R:R chỉ nằm trên giấy.
                     if _mix := _bt_metrics.get("exit_mix"):
@@ -172,6 +181,9 @@ def render_strategy_panel() -> None:
                         _pstate = ("✅ đạt kiểm định" if _pv and _pv.get("passed") and _pn >= _pfl
                                    else f"🎲 mẫu mỏng (n={_pn})" if _pv and _pv.get("passed")
                                    else "🎲 chưa đạt" if _pv else "⏳ chưa backtest")
+                        from vnstock_strategy import graded_by_old_rule as _old_rule
+                        if _old_rule(_pv):
+                            _pstate += " · chấm theo luật cũ — chạy lại backtest"
                         st.caption(f"🕰 Tầng vị thế (~20 phiên): "
                                    f"**{_pos['name']}** · {_pstate}")
                     else:
@@ -506,6 +518,7 @@ def render_strategy_panel() -> None:
                         else:
                             st.success(
                                 f"✅ Đã đóng **{_rc_res.get('closed', 0)}** rec, "
+                                f"**{_rc_res.get('no_fill', 0)}** không khớp, "
                                 f"còn **{_rc_res.get('still_open', 0)}** đang mở."
                             )
 
@@ -540,16 +553,21 @@ def render_strategy_panel() -> None:
                 _o4.metric("🔄 Bị thay thế", _n_sup,
                            help="Đóng khi scan mới ra khuyến nghị thay thế cho cùng mã.")
 
+                if _n_nf := _dist.get("no_fill"):
+                    st.caption(f"🚫 Không khớp: {_n_nf} lệnh — giá không về tới entry, "
+                               "không tính vào win rate.")
+
                 if _closed_real:
                     import pandas as _pd
                     _df_cl = _pd.DataFrame(_closed_real)
-                    _icon_map = {"tp": "🎯 TP", "sl": "🛑 SL", "expire": "⏰ Hết hạn"}
+                    _icon_map = {"tp": "🎯 TP", "sl": "🛑 SL", "expire": "⏰ Hết hạn",
+                                 "no_fill": "🚫 Không khớp"}
                     _df_cl["Kết quả"] = _df_cl["hit_target"].map(_icon_map).fillna(_df_cl["hit_target"])
                     _df_cl["P&L %"] = _df_cl["pnl_pct"].astype(float).round(2).map(
                         lambda v: f"{v:+.2f}%" if _pd.notna(v) else "—"
                     )
-                    _df_cl["entry_price"] = _df_cl["entry_price"].astype(float).round(0)
-                    _df_cl["exit_price"] = _df_cl["exit_price"].astype(float).round(0)
+                    _df_cl["entry_price"] = _df_cl["entry_price"].astype(float).round(2)
+                    _df_cl["exit_price"] = _df_cl["exit_price"].astype(float).round(2)
                     with st.expander(
                         f"Xem {len(_closed_real)} khuyến nghị gần đây nhất",
                         expanded=False,
@@ -680,6 +698,7 @@ def render_strategy_panel() -> None:
                         st.caption(
                             f"📊 Không có data: **{_diag.get('n_no_data',0)}** · "
                             f"Dưới 100K vol: **{_diag.get('n_low_vol',0)}** · "
+                            f"Thiếu phiên mới nhất: **{_diag.get('n_stale',0)}** · "
                             f"Chạy được: **{_diag.get('n_executed',0)}** · "
                             f"Hold/Sell: **{_diag.get('n_hold',0)}** · "
                             f"Buy signal: **{_diag.get('n_buy',0)}** · "

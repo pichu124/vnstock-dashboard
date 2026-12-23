@@ -527,3 +527,16 @@ def test_valid_generated_code_still_saved(monkeypatch):
     sid, out = _vs.develop_and_backtest(_Ag(), universe=["AAA"], n_iterations=0)
 
     assert len(saved) == 1 and sid == 7
+
+
+def test_match_statement_is_rejected():
+    """Mẫu lớp `case pd.DataFrame(to_csv=f)` lấy method mà cây AST không có nút
+    `Attribute` nào ⇒ đi vòng qua mọi luật thuộc tính (23/12, ghi file được thật)."""
+    import vnstock_strategy as _vs
+    code = ("def signal(df, params):\n"
+            "    match df:\n"
+            "        case pd.DataFrame(to_csv=f):\n"
+            "            f('x.csv')\n"
+            "    return {'action': 'hold', 'entry': 0, 'tp': 0, 'sl': 0, 'confidence': 0}\n")
+    with pytest.raises(_vs.StrategyValidationError, match="match"):
+        _vs._validate_ast(code)

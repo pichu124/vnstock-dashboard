@@ -62,7 +62,8 @@ class TestReconcileWaitsForAFullWindow:
                 return [rec]
 
             @staticmethod
-            def close_recommendation(rid, exit_price=None, hit_target=None, notes=None):
+            def close_recommendation(rid, exit_price=None, hit_target=None, notes=None,
+                                     fill_price=None):
                 closed.append({"id": rid, "hit": hit_target})
 
         import vnstock_strategy as vs
