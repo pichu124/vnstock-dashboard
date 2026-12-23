@@ -12,9 +12,10 @@ Signals collected
 -----------------
 * **Warehouse coverage** — ticker count, total rows, date range, oldest/
   newest bar, partition count.
-* **Missing rate** — % of expected business days missing in the last N
-  trading days per ticker; aggregated to overall missing rate and a
-  top-N list of worst offenders.
+* **Missing rate** — % of sessions missing in the last N business days per
+  ticker (a session = a date the store itself has bars for, so holidays do
+  not count); aggregated to overall missing rate and a top-N list of worst
+  offenders.
 * **Last sync** — read from ``_meta/last_sync.json`` (warehouse bulk load)
   and ``_meta/pipeline_status.json`` (rollup + updater cron jobs).
 * **Contract gates** — counts of contract pass/fail from the most recent
@@ -30,6 +31,7 @@ Nothing in this module mutates the warehouse. Safe to call from any process.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -42,6 +44,12 @@ DEFAULT_WAREHOUSE = Path("data_warehouse")
 PRICES_SUBDIR = "prices"
 META_SUBDIR = "_meta"
 LIVE_SUBDIR = "_live"
+
+# Ngày là PHIÊN khi số mã có bar ≥ tỉ lệ này của ngày đông nhất cửa sổ: nghỉ lễ ≈ 0 mã, còn phiên mà
+# updater chỉ kéo được một phần kho vẫn phải tính là phiên (không thì phần thiếu tự biến mất).
+SESSION_MIN_SHARE = 0.2
+# Kỳ nghỉ dài nhất (Tết + cuối tuần hai đầu) ~10 ngày; quá mức này thì không còn đổ cho nghỉ lễ được.
+HOLIDAY_MAX_GAP_DAYS = 12
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -621,15 +629,12 @@ def _scan_warehouse_single_pass(
     # Missing-rate windowing
     today = pd.Timestamp(date.today())
     start = today - pd.tseries.offsets.BDay(lookback_days)
-    expected_days = pd.date_range(start=start, end=today, freq="B")
-    expected_n = len(expected_days)
 
     oldest: pd.Timestamp | None = None
     newest: pd.Timestamp | None = None
     row_count = 0
     partition_count = 0
-    per_ticker: list[dict] = []
-    total_present = 0
+    present_days: dict[str, set] = {}
 
     iterator = ticker_dirs
     if verbose:
@@ -673,19 +678,26 @@ def _scan_warehouse_single_pass(
             continue
 
         # Missing rate: only inspect year files that overlap the lookback window
-        present = _count_present_days_in_window(
-            year_files, start, today,
-        )
-        missing = max(0, expected_n - present)
+        present_days[ticker] = _present_days_in_window(year_files, start, today)
+
+    bars_per_day = Counter(d for days in present_days.values() for d in days)
+    floor = SESSION_MIN_SHARE * max(bars_per_day.values(), default=0)
+    sessions = {d for d, n in bars_per_day.items() if n >= floor}
+    expected_n = len(sessions)
+    per_ticker: list[dict] = []
+    total_present = 0
+    for ticker, days in present_days.items():
+        present = len(days & sessions)
+        missing = expected_n - present
         rate = (missing / expected_n * 100) if expected_n > 0 else 0.0
         total_present += present
         per_ticker.append({
             "ticker": ticker,
             "expected": expected_n,
-            "present": int(present),
-            "missing": int(missing),
+            "present": present,
+            "missing": missing,
             "missing_pct": round(rate, 2),
-            "active": present > 0,
+            "active": bool(days),
         })
 
     snap.row_count = row_count
@@ -749,12 +761,12 @@ def _time_bounds_from_metadata(meta) -> tuple[pd.Timestamp | None, pd.Timestamp 
     return ts_min, ts_max
 
 
-def _count_present_days_in_window(
+def _present_days_in_window(
     year_files: list[Path],
     start: pd.Timestamp,
     end: pd.Timestamp,
-) -> int:
-    """Count distinct trading days present in ``[start, end]``.
+) -> set:
+    """Distinct trading days present in ``[start, end]``.
 
     We only open files whose parquet footer statistics overlap the window —
     typically just the current year, sometimes the previous year at January.
@@ -776,7 +788,7 @@ def _count_present_days_in_window(
         relevant.append(f)
 
     if not relevant:
-        return 0
+        return set()
 
     days = set()
     for f in relevant:
@@ -789,7 +801,7 @@ def _count_present_days_in_window(
         t = pd.to_datetime(df["time"])
         t = t[(t >= start) & (t <= end)]
         days.update(t.dt.normalize().tolist())
-    return len(days)
+    return days
 
 
 def _populate_sync_state(snap: HealthSnapshot, warehouse: Path) -> None:
@@ -909,12 +921,10 @@ def _populate_warnings(snap: HealthSnapshot) -> None:
                 "Consider running `vnstock_updater.py`."
             )
     if snap.newest_bar:
-        newest = pd.to_datetime(snap.newest_bar).date()
-        gap = (date.today() - newest).days
-        if gap > 3:
+        gap, why = _stale_feed(snap, pd.to_datetime(snap.newest_bar).date(), date.today())
+        if why:
             snap.warnings.append(
-                f"Newest bar is {gap} days old ({snap.newest_bar}). "
-                "Updater may have stopped."
+                f"Bar mới nhất đã {gap} ngày ({snap.newest_bar}) — {why}."
             )
 
     if snap.conflicted_year_dirs:
@@ -948,6 +958,25 @@ def _populate_warnings(snap: HealthSnapshot) -> None:
             f"{avg_str}. The audit pipeline auto-backfills from API, but "
             "check `vnstock_wss.py` if this persists session after session."
         )
+
+
+def _stale_feed(snap: HealthSnapshot, newest: date, today: date) -> "tuple[int, str | None]":
+    """(số ngày từ bar mới nhất, lý do cảnh báo | None). Repo không nuôi lịch nghỉ lễ (CLAUDE-NOTES)
+    nên dùng hai bằng chứng có sẵn: lỡ đúng MỘT ngày làm việc ⇒ có thể là lễ, đợi thêm một ngày; updater
+    chạy sạch gần đây mà không có bar mới ⇒ thị trường nghỉ, tới HOLIDAY_MAX_GAP_DAYS."""
+    gap = (today - newest).days
+    missed = len(pd.bdate_range(newest + timedelta(days=1), today - timedelta(days=1)))
+    if gap <= 3 or missed < 2:
+        return gap, None
+    job = (snap.pipeline_status or {}).get("updater") or {}
+    try:
+        ran = datetime.fromisoformat(str(job.get("last_run_at"))).date()
+    except ValueError:
+        ran = None
+    if job.get("last_result") == "success" and ran and (today - ran).days <= 3 and ran > newest:
+        return gap, (None if gap <= HOLIDAY_MAX_GAP_DAYS else
+                     f"updater vẫn chạy sạch (lần cuối {ran}) mà không có bar mới: nguồn giá có thể đứng")
+    return gap, "updater có thể đã dừng (bỏ qua nếu vừa qua kỳ nghỉ lễ và máy tắt)"
 
 
 def _truncate_dict(d: dict, max_keys: int = 6) -> dict:

@@ -294,7 +294,9 @@ def _render_curves(va, av) -> None:
                 hovertemplate=f"{name} %{{x}}: %{{y:,.2f}}<extra>{d}</extra>"))
         cs = va.curve_spreads(key)
         if cs:
-            notes.append(f"{name}: M1−M2 {cs['m1_m2']['usd']:+.2f} USD ({cs['m1_m2']['pct']:+.2f}%) · "
+            d = cs["date"]
+            day = f" (theo ngày {d[8:10]}/{d[5:7]})" if s["latest"] and d < s["latest"][0] else ""
+            notes.append(f"{name}{day}: M1−M2 {cs['m1_m2']['usd']:+.2f} USD ({cs['m1_m2']['pct']:+.2f}%) · "
                          f"M1−{cs['m1_m6']['to']} {cs['m1_m6']['usd']:+.2f} USD ⇒ "
                          f"{'backwardation (gần đắt hơn xa — cung căng)' if cs['shape'] == 'backwardation' else 'contango (xa đắt hơn gần — cung dư)'}")
     fig.update_layout(height=300, margin={"l": 10, "r": 10, "t": 30, "b": 10},

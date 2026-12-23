@@ -496,9 +496,12 @@ def test_tab_renders_every_section(fake_st, seeded):
     assert st.plotly_chart.call_count == 4                      # vị thế · giá · dòng lệnh · theo kỳ hạn
     assert st.dataframe.call_count >= 4                         # kỳ hạn · cuối tháng · 2 bảng chuỗi · chất lượng
     labels = [c.args[0] for c in st.metric.call_args_list]
-    assert labels[:4] == ["Vị thế ròng (sau đáo hạn)", "Dòng lệnh khối ngoại phiên", "Chuỗi hiện tại",
-                          "Giá trị danh nghĩa"]
-    assert st.metric.call_args_list[0].args[1] == "short 1,881 HĐ"
+    # Đơn vị nằm ở NHÃN: số headline kèm " HĐ"/" phiên" bị cắt "…" ở màn 1440px.
+    assert labels[:4] == ["Vị thế ròng (HĐ)", "Dòng lệnh khối ngoại (HĐ)", "Chuỗi hiện tại (phiên)",
+                          "Giá trị danh nghĩa (tỷ đ)"]
+    values = [c.args[1] for c in st.metric.call_args_list[:4]]
+    assert values[0] == "short 1,881"
+    assert not [v for v in values if "HĐ" in v or "phiên" in v or "tỷ" in v], values
     md = [str(c.args[0]) for c in st.markdown.call_args_list if c.args]
     assert any(">Phái sinh NN<" in s and "HĐTL VN30" in s for s in md), md   # tiêu đề trang
     assert any(">Cuối mỗi tháng<" in s for s in md), md                      # tiêu đề mục
@@ -539,3 +542,75 @@ def test_collect_context_puts_code_lines_in_ctx(seeded, monkeypatch):
     assert "futures_foreign" not in (ctx.get("loader_errors") or {})
     monkeypatch.setenv("VNSTOCK_BRIEF_FUTURES_FOREIGN", "0")
     assert "futures_foreign_lines" not in vb.collect_context(brief_type="afternoon", auto_refresh=False)
+
+
+# ── Hở phiên của MỘT hợp đồng (23/12) ───────────────────────────────────────
+# `since` từng lấy ngày mới nhất của CẢ kho: hợp đồng lỗi > 7 ngày để lại lỗ vĩnh viễn, brief in tổng
+# sai mà `complete=True`.
+
+_LIVE = ("VN30F2612", "VN30F2701", "VN30F2703", "VN30F2706")
+
+
+def _store(skip=lambda c, d: False, contracts=_LIVE, start="2026-08-03", end="2026-12-15"):
+    import pandas as pd
+    days = [x.date().isoformat() for x in pd.date_range(start, end, freq="B")]
+    return ff.merge(ff._empty(), [_r(d, c) for c in contracts for d in days if not skip(c, d)],
+                    source="ssi-mcp", fetched_at="2026-12-15T18:00:00")
+
+
+def _covers(plan, contract, day: str, today=date(2026, 12, 16)) -> bool:
+    """Các trang xin cho `contract` có phủ tới phiên `day` không (mỗi phiên 2 dòng, mới nhất trước)."""
+    ps = [p["input"] for p in plan if p["contract"] == contract]
+    rows = sum(p["pageSize"] for p in ps)
+    days = dict(ff._RANGES)[ps[0]["range"]]
+    d = date.fromisoformat(day)
+    return rows >= 2 * (ff._weekdays_between(d, today) + 1) and (today - d).days <= days
+
+
+@pytest.mark.parametrize("gap", [("2026-11-25", "2026-12-15"),      # lỗi tới phiên cuối
+                                 ("2026-11-25", "2026-12-04")])     # lỗ ĐÃ nằm giữa kho
+def test_plan_reaches_back_to_the_first_missing_session_of_each_contract(gap):
+    df = _store(lambda c, d: c == "VN30F2706" and gap[0] <= d <= gap[1])
+    plan = ff.plan_refresh(date(2026, 12, 16), date(2026, 12, 15), "P__", df)
+    assert _covers(plan, "VN30F2706", gap[0])
+    size = {p["contract"]: p["input"]["pageSize"] for p in plan}
+    assert size["VN30F2701"] < 20                                    # hợp đồng đủ phiên vẫn hỏi ít
+    assert len(plan) <= ff.CALLS_PER_SESSION                         # vá lỗ không thêm phiên claude
+
+
+def test_plan_for_a_brand_new_contract_is_one_page():
+    df = _store(contracts=_LIVE[:3])
+    plan = ff.plan_refresh(date(2026, 12, 16), date(2026, 12, 15), "P__", df)
+    new = [p for p in plan if p["contract"] == "VN30F2706"]
+    assert len(new) == 1 and new[0]["input"]["pageSize"] <= ff.PAGE_MAX
+    assert len(plan) <= ff.CALLS_PER_SESSION
+
+
+def test_plan_for_a_contract_dead_for_months_stays_bounded():
+    df = _store(lambda c, d: c == "VN30F2706" and d > "2026-02-10", start="2026-02-02")
+    plan = ff.plan_refresh(date(2026, 12, 16), date(2026, 12, 15), "P__", df)
+    assert len([p for p in plan if p["contract"] == "VN30F2706"]) <= 3
+    assert len(plan) <= 2 * ff.CALLS_PER_SESSION
+
+
+def test_refresh_heals_the_hole_left_by_a_failing_contract():
+    gap = ("2026-11-25", "2026-12-04")
+    full = _store()
+    ff.save(_store(lambda c, d: c == "VN30F2706" and gap[0] <= d <= gap[1]))
+
+    def collect(user, system, allowed):
+        ex = []
+        for line in user.splitlines()[2:]:
+            tool, _, args = line.split(" ", 1)[1].partition(" ")
+            inp = json.loads(args)
+            c = ff.symbol_contract(inp["symbol"])
+            days = sorted(full.loc[full["contract"] == c, "date"], reverse=True) + []
+            rows = [_row("/".join(reversed(d.split("-"))), sym=inp["symbol"]) for d in ["2026-12-16"] + days
+                    for _ in range(2)]
+            k = inp["pageSize"] * (inp["pageIndex"] - 1)
+            ex.append({"name": tool, "input": inp, "is_error": False,
+                       "text": _payload(rows[k:k + inp["pageSize"]])})
+        return ex, None, {"cost_usd": 0.1}
+    ff.refresh(datetime(2026, 12, 16, 18, 30), collect=collect, expect=date(2026, 12, 16))
+    got = ff.load()
+    assert set(got.loc[got["contract"] == "VN30F2706", "date"]) >= set(full["date"])

@@ -121,6 +121,64 @@ def test_curve_latest_sorted_by_month_and_spreads():
     assert cs["m1_m2"]["usd"] == 3.29 and cs["m1_m6"]["to"] == "BZK27" and cs["shape"] == "backwardation"
 
 
+def _curve(day, prices):
+    va.write("CURVE_BRENT", [{"date": day, "close": p, "contract": k, "source": "yahoo"}
+                             for k, p in prices.items()], today=date(2026, 12, 23), fetched_at=T)
+
+
+_C22 = {"BZG27": 80.0, "BZH27": 77.0, "BZJ27": 78.0, "BZK27": 78.5}
+
+
+def _without(front, d=_C22):
+    return {k: v for k, v in d.items() if k != front}
+
+
+def test_curve_front_month_not_fetched_keeps_the_last_full_day():
+    """BZG27 (đáo hạn 31/12) lỗi tải ngày 23/12 ⇒ M1 không được nhảy sang BZH27 và lật nhãn."""
+    _curve("2026-12-21", _C22)
+    _curve("2026-12-22", _without("BZG27"))              # lỗi HAI ngày liền: vẫn nhận ra
+    _curve("2026-12-23", _without("BZG27"))
+    cs = va.curve_spreads("CURVE_BRENT")
+    assert (cs["date"], cs["m1"], cs["shape"]) == ("2026-12-21", "BZG27", "backwardation")
+    assert "2026-12-21" in next(ln for ln in va.show(today=date(2026, 12, 23)).splitlines() if "M1−M2" in ln)
+
+
+def test_curve_front_month_missing_for_too_long_gives_no_label():
+    _curve("2026-12-10", _C22)
+    _curve("2026-12-23", _without("BZG27"))
+    assert va.curve_spreads("CURVE_BRENT") is None
+
+
+@pytest.mark.parametrize("key, before, after, m1", [
+    ("CURVE_BRENT", ("2026-12-30", _C22), ("2027-01-04", _without("BZG27")), "BZH27"),       # đáo hạn 31/12
+    ("CURVE_WTI", ("2026-11-19", {"CLZ26": 60.0, "CLF27": 59.0, "CLG27": 59.5}),
+     ("2026-11-23", {"CLF27": 59.0, "CLG27": 59.5}), "CLF27"),                               # đáo hạn 20/11
+])
+def test_curve_genuine_roll_moves_to_the_next_contract(key, before, after, m1):
+    for day, prices in (before, after):
+        va.write(key, [{"date": day, "close": p, "contract": k, "source": "yahoo"} for k, p in prices.items()],
+                 today=date.fromisoformat(day), fetched_at=T)
+    cs = va.curve_spreads(key)
+    assert (cs["date"], cs["m1"], cs["shape"]) == (after[0], m1, "contango")
+
+
+def test_curve_fallback_day_drops_contracts_expired_since():
+    """BZG27 đáo hạn thật + BZH27 lỗi tải ⇒ lùi về 30/12 nhưng M1 là BZH27, không phải BZG27."""
+    _curve("2026-12-30", _C22)
+    _curve("2027-01-04", {"BZJ27": 78.0, "BZK27": 78.5})
+    cs = va.curve_spreads("CURVE_BRENT")
+    assert (cs["date"], cs["m1"], cs["m1_m2"]["to"]) == ("2026-12-30", "BZH27", "BZJ27")
+
+
+@pytest.mark.parametrize("contract, day", [
+    ("BZG27", "2026-12-31"), ("BZZ26", "2026-10-30"), ("CLG27", "2027-01-20"), ("CLZ26", "2026-11-20"),
+    ("CLN26", "2026-06-22"), ("BZH26", "2026-01-30")])
+def test_curve_expiry_rule(contract, day):
+    """Lịch CME/ICE: Brent = ngày làm việc cuối của tháng M−2; WTI = 3 ngày làm việc trước ngày 25
+    của tháng M−1 (25 rơi vào ngày nghỉ ⇒ lùi về ngày làm việc trước rồi mới đếm)."""
+    assert va._curve_expiry(contract) == date.fromisoformat(day)
+
+
 # ── ước tính ────────────────────────────────────────────────────────────────
 def test_wti_spot_estimate_hidden_after_three_sessions():
     spot = {"2026-10-06": 96.24}

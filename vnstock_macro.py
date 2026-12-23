@@ -203,27 +203,36 @@ _DEFS: dict[str, dict] = {
 # ── Cache I/O ────────────────────────────────────────────────────────────────
 
 
+def _load_for_update(**retry) -> dict:
+    """Cache cho đường ĐỌC-RỒI-GHI. Chưa có file ⇒ `{}`; có mà không đọc được ⇒ ném
+    `StoreUnreadable` (coi là rỗng rồi lưu = xoá PMI nhập tay + mọi lịch sử, tái hiện 23/12)."""
+    from vnstock_rollup import read_existing
+
+    def read(p: Path) -> dict:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(d, dict):
+            raise ValueError("không phải object JSON")
+        return d
+    return read_existing(_CACHE, read, {}, **retry)
+
+
 def _load_cache() -> dict:
+    """Cache để HIỂN THỊ — không bao giờ ném; không đọc được ⇒ `{}`."""
     try:
-        if _CACHE.exists():
-            d = json.loads(_CACHE.read_text(encoding="utf-8"))
-            if isinstance(d, dict):
-                return d
-    except (OSError, ValueError):
-        pass
-    return {}
+        return _load_for_update(retries=2)      # một lượt vẽ trang đọc hàng chục lần — đừng chờ đủ 5
+    except OSError:
+        return {}
 
 
 def _save_cache(cache: dict) -> None:
-    try:
-        _CACHE.parent.mkdir(parents=True, exist_ok=True)
-        cache["updated_at"] = datetime.now().isoformat(timespec="seconds")
-        _CACHE.write_text(
-            json.dumps(cache, ensure_ascii=False, sort_keys=True, indent=0),
-            encoding="utf-8",
-        )
-    except OSError:
-        pass
+    """Ghi nguyên tử; ghi hỏng thì ném `OSError` — caller phải biết là CHƯA lưu."""
+    from vnstock_parquet_io import write_json_atomic
+    cache["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    write_json_atomic(cache, _CACHE, indent=0)
+
+
+def _say_not_saved(e: OSError) -> None:
+    print(f"[macro] ❌ KHÔNG lưu, giữ nguyên {_CACHE.name}: {e}")
 
 
 def _ensure_defs(cache: dict) -> dict:
@@ -563,9 +572,14 @@ def refresh(*, as_of: "str | None" = None) -> dict:
     Otherwise set lãi suất manually via --set (changes slowly).
 
     Best-effort: a blocked/failed fetch leaves that indicator's prior cache
-    untouched (manual --set values are never clobbered). Returns the cache.
+    untouched (manual --set values are never clobbered). Returns the cache;
+    cache file có mà không đọc được ⇒ in lý do, trả `{}`, KHÔNG fetch, KHÔNG lưu.
     """
-    cache = _ensure_defs(_load_cache())
+    try:
+        cache = _ensure_defs(_load_for_update())
+    except OSError as e:
+        _say_not_saved(e)
+        return {}
     day = as_of or datetime.now().date().isoformat()
 
     fx = fetch_usdvnd()
@@ -692,7 +706,10 @@ def refresh(*, as_of: "str | None" = None) -> dict:
             if not hist or pmi_as_of > max(hist):
                 _record(cache, "pmi", pmi_val, pmi_as_of, "news-rss")
 
-    _save_cache(cache)
+    try:
+        _save_cache(cache)
+    except OSError as e:
+        _say_not_saved(e)
     return cache
 
 
@@ -734,6 +751,26 @@ _PMI_FOREIGN = ("mỹ", "hoa kỳ", "trung quốc", "eurozone", "châu âu", "nh
 # Neo "XX,X điểm" (tiêu đề PMI hầu như luôn ghi "… đạt 48,9 điểm") thay vì đo
 # khoảng cách tới chữ PMI — giữa chúng thường có chữ số khác ("tháng 6/2026").
 _PMI_RE = re.compile(r"(\d{2}[.,]\d{1,2})\s*điểm")
+# S&P Global là NƠI CÔNG BỐ, không phải "PMI toàn cầu".
+_PMI_PUBLISHER_RE = re.compile(r"s\s*&(?:amp;)?\s*p\s+global")
+_PMI_COMPARE = ("hơn", "kém", "vượt", "bằng", "so với")
+
+
+def _pmi_is_vietnam(low: str, num_at: int) -> bool:
+    """Tiêu đề (chữ thường) có con số ở `num_at` là PMI của VIỆT NAM? Không nhắc thị trường nào khác
+    ⇒ đúng như cũ. Có nhắc ⇒ đoạn từ chữ "pmi" gần nhất tới con số phải nói "việt nam"; có tên nước
+    khác thì đoạn đó còn không được nhắc nước ấy hay so sánh, và cả tiêu đề chỉ được có MỘT số. Thà
+    thiếu (còn dòng nhắc `--set`) hơn ghi nhầm số nước ngoài."""
+    if not any(k in low for k in _PMI_FOREIGN):
+        return True
+    subject, whole = (_PMI_PUBLISHER_RE.sub("", s)
+                      for s in (low[max(low.rfind("pmi", 0, num_at), 0):num_at], low))
+    if "việt nam" not in subject:
+        return False
+    if not any(k in whole for k in _PMI_FOREIGN):
+        return True
+    return (not any(k in subject for k in _PMI_FOREIGN + _PMI_COMPARE)
+            and len(re.findall(r"\d{2}[.,]\d", whole)) == 1)
 
 
 def _pmi_from_news() -> "tuple[float, str] | None":
@@ -749,10 +786,10 @@ def _pmi_from_news() -> "tuple[float, str] | None":
     for it in items or []:
         title = (it.get("title") or "").strip()
         low = title.lower()
-        if "pmi" not in low or any(k in low for k in _PMI_FOREIGN):
+        if "pmi" not in low:
             continue
-        m = _PMI_RE.search(title)
-        if not m:
+        m = _PMI_RE.search(low)
+        if not m or not _pmi_is_vietnam(low, m.start()):
             continue
         v = float(m.group(1).replace(",", "."))
         if not 25.0 <= v <= 75.0:                   # sanity: PMI quanh mốc 50
@@ -844,10 +881,10 @@ def _fetch_hnx() -> "dict | None":
 
 
 def set_value(key: str, value: float, as_of: "str | None" = None) -> dict:
-    """Manual override for any indicator (always works, no network)."""
+    """Manual override for any indicator (no network). Không đọc/ghi được cache ⇒ `OSError`."""
     if key not in _DEFS:
         raise KeyError(f"Chỉ số không hợp lệ: {key!r}. Hợp lệ: {', '.join(_DEFS)}")
-    cache = _ensure_defs(_load_cache())
+    cache = _ensure_defs(_load_for_update())
     day = as_of or datetime.now().date().isoformat()
     _record(cache, key, float(value), day, "manual")
     _save_cache(cache)
@@ -881,7 +918,7 @@ def drop_reading(key: str, as_of: str) -> bool:
     registry đọc giá trị cũ với nhãn nguồn lệch). Trả True nếu có entry để xóa."""
     if key not in _DEFS:
         raise KeyError(f"Chỉ số không hợp lệ: {key!r}. Hợp lệ: {', '.join(_DEFS)}")
-    cache = _load_cache()
+    cache = _load_for_update()
     hist = (((cache.get("indicators") or {}).get(key)) or {}).get("history") or {}
     if as_of not in hist:
         return False
@@ -1387,6 +1424,9 @@ def main(argv: "list[str] | None" = None) -> int:
         except (KeyError, ValueError) as e:
             print(f"[macro] ❌ {e}")
             return 1
+        except OSError as e:
+            _say_not_saved(e)
+            return 1
         print(f"[macro] đã ghi {key} = {val} (as_of {a.as_of or 'hôm nay'}).")
         _show()
         return 0
@@ -1398,12 +1438,16 @@ def main(argv: "list[str] | None" = None) -> int:
         except KeyError as e:
             print(f"[macro] ❌ {e}")
             return 1
+        except OSError as e:
+            _say_not_saved(e)
+            return 1
         print(f"[macro] {'đã xóa' if removed else 'KHÔNG có'} reading {key} @ {day_}.")
         _show()
         return 0
 
     if a.refresh:
-        refresh(as_of=a.as_of)
+        if not refresh(as_of=a.as_of):
+            return 1                     # cache không đọc được — lý do đã in
         _show()
         return 0
 

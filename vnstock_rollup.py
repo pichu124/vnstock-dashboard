@@ -32,6 +32,10 @@ from datetime import date, datetime, time as _time_t, timedelta
 from pathlib import Path
 from typing import Optional
 
+if __name__ == "__main__":                  # trước mọi import nặng: hỏng import cũng phải ra mã 2
+    from vnstock_ops_alerts import exit_2_on_crash
+    exit_2_on_crash()
+
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -64,6 +68,34 @@ PRICE_SCHEMA = pa.schema([
 # ═════════════════════════════════════════════════════════════════════════════
 # Multi-machine coordination helpers
 # ═════════════════════════════════════════════════════════════════════════════
+
+# Dropbox/antivirus giữ file vài trăm ms ⇒ đọc ném PermissionError dù file vẫn nguyên.
+READ_RETRIES = 5
+READ_BACKOFF = 0.1               # 0,1 · 0,2 · 0,4 · 0,8 s
+
+
+class StoreUnreadable(OSError):
+    """File kho CÓ mà không đọc được — caller không được ghi đè như thể chưa có dữ liệu.
+    Chữ của lỗi đã gồm đường dẫn và lối ra cho user: in nguyên là đủ."""
+
+
+def read_existing(path: Path, read, missing, retries: int = READ_RETRIES):
+    """`read(path)`; chưa có file ⇒ `missing`; có mà đọc lỗi sau vài lần thử ⇒ `StoreUnreadable`.
+    Dùng ở mọi đường ĐỌC-RỒI-GHI-ĐÈ kho (lỗi gốc nằm ở `__cause__`)."""
+    last: "Exception | None" = None
+    for attempt in range(retries):
+        if attempt:
+            time.sleep(READ_BACKOFF * 2 ** (attempt - 1))
+        try:
+            if attempt == 0 and not path.exists():
+                return missing
+            return read(path)
+        except Exception as e:
+            last = e
+    raise StoreUnreadable(
+        f"{path} ({type(last).__name__}: {str(last)[:160]}) — chờ Dropbox đồng bộ xong rồi chạy lại; vẫn "
+        "lỗi ⇒ file hỏng, khôi phục bản trước trên dropbox.com (chuột phải file → Version history)") from last
+
 
 def get_hostname() -> str:
     """Tên máy hiện tại."""
@@ -158,7 +190,13 @@ def read_pipeline_status() -> dict:
 def write_pipeline_status(job: str, update: dict):
     """Merge update vào pipeline_status.json[job], atomic write."""
     PIPELINE_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    status = read_pipeline_status()
+    try:
+        status = read_existing(PIPELINE_STATUS_PATH, lambda p: json.loads(p.read_text()), {})
+    except StoreUnreadable as e:
+        if not isinstance(e.__cause__, ValueError):      # đang bị khoá: ghi là xoá marker việc khác
+            print(f"[rollup] ⚠ KHÔNG ghi marker {job} — {e}")
+            return
+        status = {}                                      # JSON hỏng: marker dựng lại mỗi tối, viết mới
     status[job] = {**status.get(job, {}), **update}
 
     tmp = PIPELINE_STATUS_PATH.with_suffix(f".{os.getpid()}.tmp")
@@ -366,7 +404,8 @@ def _normalize_units(new_rows: pd.DataFrame, existing: pd.DataFrame,
     Cách chắc ăn hơn ngưỡng toàn cục: so với chính LỊCH SỬ của mã đó. Giá một
     phiên không thể nhảy ≥100× (biên độ sàn ±15%), nên tỉ lệ cỡ đó chỉ có thể
     là lệch đơn vị. Mã chưa có lịch sử (niêm yết mới) → giữ nguyên, để
-    `fix_units` lo phần > 1000 như cũ.
+    `fix_units` lo phần > 1000 như cũ. Phiên đầu năm file năm mới còn trống ⇒
+    caller đưa file năm TRƯỚC làm mốc.
     """
     if new_rows.empty or existing.empty or "close" not in existing.columns:
         return new_rows
@@ -448,6 +487,7 @@ def rollup_bars_file(bars_path: Path, dry_run: bool = False) -> dict:
 
             try:
                 existing = _read_year(ticker_dir, year)
+                unit_ref = existing if len(existing) else _read_year(ticker_dir, year - 1)
             except CorruptWarehouseFile as e:
                 # Canonical hỏng: ghi tiếp = ghi đè cả năm bằng bar hôm nay.
                 # Bỏ qua ticker-year; updater (chạy TRƯỚC trong run.py sync)
@@ -455,7 +495,7 @@ def rollup_bars_file(bars_path: Path, dry_run: bool = False) -> dict:
                 print(f"[rollup] ⛔ Bỏ qua {ticker} year={year}: {e}")
                 stats["errors"] += 1
                 continue
-            new_rows = _normalize_units(new_rows, existing, str(ticker))
+            new_rows = _normalize_units(new_rows, unit_ref, str(ticker))
 
             if not existing.empty:
                 # Existing data (from updater API) is authoritative — rollup only

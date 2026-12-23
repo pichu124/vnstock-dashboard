@@ -181,6 +181,7 @@ _MUST_BE_ATOMIC = [
     ("vnstock_session_stats.py", "market_session_stats.json — mốc so GTGD"),
     ("run.py", "test_status.json — badge sidebar chặn merge/deploy"),
     ("vnstock_doctor.py", "doctor_status.json — badge sidebar"),
+    ("vnstock_macro.py", "macro_indicators.json — PMI user nhập tay, cụt là không tải lại được"),
 ]
 
 

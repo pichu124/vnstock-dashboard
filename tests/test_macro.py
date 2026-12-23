@@ -503,6 +503,29 @@ def test_pmi_from_news_picks_latest_vn_title_skips_foreign(monkeypatch):
     assert _REAL_PMI_FROM_NEWS() == (48.9, "2026-07-01")
 
 
+@pytest.mark.parametrize("title, want", [
+    ("S&P Global: PMI ngành sản xuất Việt Nam tháng 12 đạt 52,8 điểm", 52.8),    # S&P Global = NƠI CÔNG BỐ
+    ("PMI Việt Nam tháng 12 đạt 52,8 điểm, cao nhất ASEAN", 52.8),
+    ("PMI Việt Nam tháng 12 đạt 52,8 điểm nhờ đơn hàng từ Mỹ", 52.8),
+    ("Cập nhật PMI Việt Nam tháng 12: 52,8 điểm", 52.8),                         # "nhật" trong "cập nhật"
+    ("S&P Global: PMI Việt Nam đạt 52,8 điểm, tăng từ 51,2 điểm", 52.8),
+    # nước ngoài / không rõ của ai ⇒ bỏ (thiếu còn có dòng nhắc --set, sai thì không)
+    ("S&P Global: PMI Mỹ tháng 12 đạt 52,8 điểm", None),
+    ("S&P Global: PMI Đức tháng 12 đạt 45,1 điểm", None),
+    ("PMI toàn cầu đạt 50,9 điểm", None),
+    ("PMI Trung Quốc đạt 50,4 điểm, doanh nghiệp Việt Nam hưởng lợi", None),
+    ("Doanh nghiệp Việt Nam lo khi PMI Mỹ giảm còn 48,2 điểm", None),
+    ("PMI Trung Quốc và Việt Nam cùng đạt 50,4 điểm", None),
+    ("PMI Việt Nam thấp hơn mức 50,4 điểm của Trung Quốc", None),
+    ("PMI Việt Nam đạt 52,8 điểm, Trung Quốc 50,4 điểm", None),                  # hai nước, hai số
+    ("PMI Trung Quốc 50,4 điểm, PMI Việt Nam 52,8 điểm", None),
+])
+def test_pmi_from_news_accepts_only_headlines_clearly_about_vietnam(monkeypatch, title, want):
+    _patch_news(monkeypatch, [{"title": title, "_date_sort": "2027-01-04T08:00:00"}])
+    got = _REAL_PMI_FROM_NEWS()
+    assert got == ((want, "2027-01-04") if want else None)
+
+
 def test_pmi_from_news_none_when_cache_empty(monkeypatch):
     _patch_news(monkeypatch, [])
     assert _REAL_PMI_FROM_NEWS() is None

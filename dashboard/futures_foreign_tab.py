@@ -102,30 +102,32 @@ def _warnings(ff, s: dict) -> None:
 def _tiles(fv, s: dict) -> None:
     c = st.columns(4)
     with c[0]:
-        st.metric("Vị thế ròng (sau đáo hạn)", fv.side(s["after"]) if s["complete"] else "—",
+        # Đơn vị ở NHÃN: số kèm " HĐ"/" phiên" bị cắt "…" ở màn 1440px.
+        st.metric("Vị thế ròng (HĐ)", fv.side(s["after"]).replace(" HĐ", "") if s["complete"] else "—",
                   delta=f"{s['chg1']:+,.0f} HĐ so phiên trước" if s.get("chg1") is not None else None,
-                  delta_color="off")                    # đổi vị thế không có chiều tốt/xấu
+                  delta_color="off",                    # đổi vị thế không có chiều tốt/xấu
+                  help="Sau khi trừ hợp đồng đáo hạn trong phiên.")
         if s["expiring"]:
             st.caption(f"tính cả {s['expiring']} đáo hạn phiên này: {fv.side(s['total'])}")
         else:
             st.caption(f"{s.get('pct_rank', 0):.0f}% số phiên từ {s.get('data_from') or '—'} thấp hơn hoặc bằng")
     with c[1]:
-        st.metric("Dòng lệnh khối ngoại phiên", f"{s['flow']:+,.0f} HĐ" if s["has_flow"] else "—")
+        st.metric("Dòng lệnh khối ngoại (HĐ)", f"{s['flow']:+,.0f}" if s["has_flow"] else "—")
         st.caption(f"mua {s['buy']:,.0f} · bán {s['sell']:,.0f} HĐ · phiên {s['date']}")
     with c[2]:
         cur, rec = s.get("streak"), s.get("streak_record")
         if cur:
             word = "long" if cur["sign"] > 0 else "short"
-            st.metric("Chuỗi hiện tại", f"{word} {cur['n']} phiên")
+            st.metric("Chuỗi hiện tại (phiên)", f"{word} {cur['n']}")
             st.caption(f"từ {cur['start']}" + (f" · dài nhất phía {word}: {rec['n']} phiên" if rec else ""))
         else:
-            st.metric("Chuỗi hiện tại", "—")
+            st.metric("Chuỗi hiện tại (phiên)", "—")
     with c[3]:
         if s.get("notional_bn"):
-            st.metric("Giá trị danh nghĩa", f"≈ {s['notional_bn']:,.0f} tỷ đ")
+            st.metric("Giá trị danh nghĩa (tỷ đ)", f"≈ {s['notional_bn']:,.0f}")
             st.caption(f"|vị thế| × giá {s['front']} {s['front_close']:,.1f} × 100.000 đ/điểm")
         else:
-            st.metric("Giá trị danh nghĩa", "—")
+            st.metric("Giá trị danh nghĩa (tỷ đ)", "—")
 
 
 # ── tiện ích vẽ ──────────────────────────────────────────────────────────────

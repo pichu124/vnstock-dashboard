@@ -72,8 +72,10 @@ FX_WINDOW_DAYS = 14               # số ngày tỷ giá cần cho ước tính 
 FX_REFETCH_DAYS = 3               # tải lại N ngày gần nhất mỗi lượt (file ngày có thể ra muộn/sửa)
 WEIGHTS_MAX_AGE_D = 7
 LOCK_STALE_S = 30 * 60
+UNREADABLE = "không đọc được kho"  # loại cờ: năm bị bỏ qua khi ghi (chữ này hiện ở doctor)
 CURVE_MONTHS = 8
 CURVE_FRESH_DAYS = 5
+CURVE_EXPIRY_SLACK = 3            # ngày: lịch đáo hạn tính theo luật, nghỉ lễ sàn lùi 1–2 ngày
 
 # Ước tính trong ngày — số đo P0b 🖥️ 09/10 20:20 (`scripts/probe_nowcast.py`, thiết kế §4e).
 USD_BROAD_SHIFT = 1               # file currency-api ngày D+1 ↔ số Fed ngày D
@@ -165,12 +167,17 @@ def _empty():
     return pd.DataFrame(columns=COLUMNS)
 
 
-def _read_year(kdir: Path, year: str):
+def _read_year(kdir: Path, year: str, *, strict: bool = False):
     """Mọi file của năm (bản chính + bản Dropbox '(conflicted copy)'), khử trùng giữ
-    bản lấy MỚI nhất theo (ngày, kỳ hạn)."""
+    bản lấy MỚI nhất theo (ngày, kỳ hạn). `strict` (đường GHI): file nào có mà không đọc được
+    ⇒ ném `StoreUnreadable` — bỏ qua rồi ghi là mất nguyên năm (tái hiện 23/12: 250 → 1 dòng)."""
     import pandas as pd
+    from vnstock_rollup import read_existing
     frames = []
     for pf in sorted(kdir.glob(f"{year}*.parquet"), key=lambda p: p.stat().st_mtime):
+        if strict:
+            frames.append(read_existing(pf, lambda p: pd.read_parquet(p), _empty()))
+            continue
         try:
             frames.append(pd.read_parquet(pf))
         except Exception as e:                                     # noqa: BLE001
@@ -286,9 +293,11 @@ def merge(existing, rows: list, spec: Spec, today: date, fetched_at: str) -> "tu
 
 def write(key: str, rows: list, *, today: date, fetched_at: "str | None" = None,
           base: "Path | None" = None) -> list:
-    """Gộp rồi ghi nguyên tử theo năm; xoá bản '(conflicted copy)' của năm vừa ghi."""
+    """Gộp rồi ghi nguyên tử theo năm; xoá bản '(conflicted copy)' của năm vừa ghi. Năm không đọc
+    được ⇒ KHÔNG ghi, trả cờ `kind=UNREADABLE` kèm lỗi (xem `write_errors`)."""
     import pyarrow as pa
     from vnstock_parquet_io import write_table_atomic
+    from vnstock_rollup import StoreUnreadable
     spec = REGISTRY[key]
     fetched_at = fetched_at or datetime.now().isoformat(timespec="seconds")
     by_year: dict = {}
@@ -302,7 +311,13 @@ def write(key: str, rows: list, *, today: date, fetched_at: "str | None" = None,
     kdir = key_dir(key, base)
     flags = []
     for year, yrows in sorted(by_year.items()):
-        merged, f = merge(_read_year(kdir, year), yrows, spec, today, fetched_at)
+        try:
+            existing = _read_year(kdir, year, strict=True)
+        except StoreUnreadable as e:
+            print(f"  [assets] ⛔ {key} {year}: KHÔNG ghi {len(yrows)} dòng — {e}")
+            flags.append({"key": key, "date": today.isoformat(), "kind": UNREADABLE, "error": str(e)})
+            continue
+        merged, f = merge(existing, yrows, spec, today, fetched_at)
         flags += f
         if not len(merged):
             continue
@@ -315,6 +330,11 @@ def write(key: str, rows: list, *, today: date, fetched_at: "str | None" = None,
                 with contextlib.suppress(Exception):
                     extra.unlink()
     return flags
+
+
+def write_errors(flags: list) -> "dict[str, str]":
+    """{khoá: lỗi} của các chuỗi `write` đã bỏ qua vì không đọc được file năm."""
+    return {f["key"]: f["error"] for f in flags if f.get("kind") == UNREADABLE}
 
 
 # ── P3: hạ ưu tiên bằng tay + sổ nguồn + đối chiếu ──────────────────────────
@@ -683,6 +703,8 @@ def refresh_python(now: "datetime | None" = None, *, tasks: "list | None" = None
         fx = refresh_fx_cache(today, meta) if tasks is None else None
         est, f2 = refresh_estimates(today, fetched_at, meta=meta, base=base, fx_days=fx)
         flags += f2
+        for key, err in write_errors(flags).items():
+            report[f"ghi {key}"] = {"ok": False, "rows": 0, "error": err, "elapsed_s": 0.0}
         ok = sum(1 for r in report.values() if r["ok"])
         payload = {"run_at": fetched_at, "ok": ok, "fail": len(report) - ok, "tasks": report,
                    "status": "ok" if ok == len(report) else ("partial" if ok else "error")}
@@ -762,10 +784,12 @@ def backfill(*, with_mcp: bool = False, vcb_days: int = 730, now: "datetime | No
         t0 = time.monotonic()
         try:
             got = fn() or {}
-            n = 0
+            n, bad = 0, {}
             for key, rows in got.items():
-                write(key, rows, today=today, fetched_at=fetched_at, base=base)
+                bad.update(write_errors(write(key, rows, today=today, fetched_at=fetched_at, base=base)))
                 n += len(rows)
+            if bad:
+                raise RuntimeError(f"không ghi được {bad}")
             report[name] = {"ok": True, "rows": n, "elapsed_s": round(time.monotonic() - t0, 1)}
             log(f"  ✅ {name}: {n} dòng ({report[name]['elapsed_s']}s)")
         except Exception as e:                                     # noqa: BLE001
@@ -922,9 +946,43 @@ def latest(key: str, *, base=None) -> "dict | None":
     return last.iloc[-1].to_dict()
 
 
+def _curve_expiry(contract: str) -> date:
+    """Ngày giao dịch cuối theo luật sàn (không trừ nghỉ lễ): Brent = ngày làm việc cuối của tháng
+    M−2; WTI = 3 ngày làm việc trước ngày 25 của tháng M−1 (25 nghỉ ⇒ tính từ ngày làm việc trước đó)."""
+    import numpy as np
+    y, m = map(int, src.contract_month(contract).split("-"))
+    prev = date(y, m, 1) - timedelta(days=1)                       # cuối tháng M−1
+    ref, n = (prev.replace(day=1) - timedelta(days=1), 0) if contract.startswith("BZ") else (prev.replace(day=25), 3)
+    return np.busday_offset(ref, -n, roll="backward").astype(object)
+
+
+def _curve_points(key: str, lt: dict, *, base=None) -> "tuple[str, list]":
+    """(ngày, điểm) dùng tính M1. Tháng gần CÒN HẠN có ở ngày trước mà vắng ở ngày mới nhất là lỗi
+    tải, không phải đáo hạn (23/12: thiếu BZG27 làm M1 nhảy tháng kế, nhãn lật sang contango) ⇒ lùi
+    về ngày cuối cùng có nó; lùi quá CURVE_FRESH_DAYS ⇒ rỗng."""
+    day, pts = str(lt["date"]), lt["points"]
+    newest = date.fromisoformat(day)
+    df = load(key, start=(newest - timedelta(days=60)).isoformat(), base=base)
+    front = src.contract_month(pts[0]["contract"]) or ""
+    lost = [r for r in df.to_dict("records") if (src.contract_month(r["contract"]) or front) < front
+            and _curve_expiry(r["contract"]) > newest + timedelta(days=CURVE_EXPIRY_SLACK)]
+    if not lost:
+        return day, pts
+    month = min(src.contract_month(r["contract"]) for r in lost)
+    day = max(str(r["date"]) for r in lost if src.contract_month(r["contract"]) == month)
+    if (newest - date.fromisoformat(day)).days > CURVE_FRESH_DAYS:
+        return day, []
+    pts = [r for r in df[df["date"] == day].to_dict("records")
+           if (src.contract_month(r["contract"]) or "") >= month]
+    return day, sorted(pts, key=lambda r: src.contract_month(r["contract"]))
+
+
 def curve_spreads(key: str, *, base=None) -> "dict | None":
+    """Chênh kỳ hạn + nhãn; `date` = ngày của các điểm (có thể cũ hơn ngày mới nhất trong kho)."""
     lt = latest(key, base=base)
-    pts = (lt or {}).get("points") or []
+    if not lt or len(lt["points"]) < 2:
+        return None
+    day, pts = _curve_points(key, lt, base=base)
     if len(pts) < 2:
         return None
     m1 = pts[0]["close"]
@@ -932,7 +990,7 @@ def curve_spreads(key: str, *, base=None) -> "dict | None":
     def sp(p):
         return {"to": p["contract"], "usd": round(m1 - p["close"], 2),
                 "pct": round((m1 / p["close"] - 1) * 100, 2)}
-    return {"date": lt["date"], "m1": pts[0]["contract"], "m1_close": m1, "m1_m2": sp(pts[1]),
+    return {"date": day, "m1": pts[0]["contract"], "m1_close": m1, "m1_m2": sp(pts[1]),
             "m1_m6": sp(pts[min(5, len(pts) - 1)]),
             "shape": "backwardation" if m1 > pts[1]["close"] else "contango"}
 
@@ -985,8 +1043,9 @@ def show(*, base=None, meta=None, today: "date | None" = None) -> str:
                 pts = " · ".join(f"{p['contract']} {p['close']:,.2f}" for p in lt["points"])
                 lines.append(f"  ✅ {spec.label:<{_LABEL_W}} {lt['date']}: {pts}")
                 if cs:
+                    old = f" · theo ngày {cs['date']} (ngày mới nhất thiếu tháng gần)" if cs["date"] != lt["date"] else ""
                     lines.append(f"     M1−M2 {cs['m1_m2']['usd']:+.2f}$ ({cs['m1_m2']['pct']:+.2f}%) · "
-                                 f"M1−{cs['m1_m6']['to']} {cs['m1_m6']['usd']:+.2f}$ ⇒ {cs['shape']}")
+                                 f"M1−{cs['m1_m6']['to']} {cs['m1_m6']['usd']:+.2f}$ ⇒ {cs['shape']}{old}")
                 continue
             age = (today - date.fromisoformat(str(lt["date"]))).days
             tag = "✅" if spec.display == "show" else "🔒"

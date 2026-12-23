@@ -166,3 +166,24 @@ def test_prompt_carries_assets_block_only_when_present(bt):
     assert "## 🪙 Hàng hoá & Tiền tệ\n- Vàng:" in prompt and "KHÔNG tự viết số vàng/dầu/USD" in prompt
     assert prompt.index("## 🪙 Hàng hoá") > prompt.index("Ngày:")
     assert "## 🪙" not in vb.build_prompt(_ctx_0510(brief_type=bt), brief_type=bt).split("## 🎯")[0]
+
+
+def test_alert_text_is_escaped_only_once(monkeypatch):
+    """`send_message` tự escape ⇒ escape trước ở đây là người đọc thấy "S&amp;P 500"."""
+    import vnstock_assets_alerts as al
+    import vnstock_telegram as tg
+    seen = []
+    monkeypatch.setattr(tg, "send_message", lambda text, **k: seen.append(text) or {"ok": True})
+    assert al._default_send("S&P 500 giảm 3% < ngưỡng")
+    out = tg._sanitize_html(seen[0])
+    assert out == "S&amp;P 500 giảm 3% &lt; ngưỡng"
+
+
+def test_curve_older_than_the_spot_price_shows_its_own_date():
+    """Đường cong lùi ngày (thiếu tháng gần) phải tự nói nó của ngày nào."""
+    brent = {"value": 70.0, "date": "2026-12-22", "d1_pct": 0.5, "prev": 69.65}
+    curve = {"shape": "backwardation", "m1_m2": {"usd": 0.6}, "date": "2026-12-22"}
+    same = ab.brief_lines(snap={"BRENT": brent, "curve": curve})
+    old = ab.brief_lines(snap={"BRENT": brent, "curve": {**curve, "date": "2026-12-18"}})
+    assert "đường cong Brent backwardation (tháng gần" in same[0]
+    assert "đường cong Brent 18/12 backwardation" in old[0]

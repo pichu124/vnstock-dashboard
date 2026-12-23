@@ -50,6 +50,8 @@ T_DAILY = "marketdata_list_daily_stock_infor"
 MULTIPLIER = 100_000                 # đồng / 1 điểm chỉ số / 1 hợp đồng
 PAGE_MIN, PAGE_MAX = 10, 60          # dòng/lượt gọi — 60 dòng ≈ 52 KB ≈ 16k token < trần ~25k của Claude Code
 CALLS_PER_SESSION = 6                # lượt gọi tool / một phiên `claude -p`
+HEAL_DAYS = 38                       # vá phiên hở của từng hợp đồng: 38 ngày ≈ 29 phiên = ĐÚNG một trang 60 dòng
+TAIL_MAX_DAYS = 120                  # hợp đồng tắt hẳn lâu hơn thế: chỉ hỏi lại chừng này (≤ 3 trang)
 LOOKBACK_DAYS = 7                    # luôn lấy lại ≥1 tuần — nguồn sửa số muộn thì kho theo
 TIMEOUT_S = 420
 ERR_CAP = 300                        # ký tự tối đa của một dòng lỗi trong trạng thái
@@ -151,12 +153,17 @@ def _normalize(df):
     return df[COLUMNS]
 
 
-def load(base: "Path | None" = None):
+def load(base: "Path | None" = None, *, strict: bool = False):
     """Mọi dòng (ngày, hợp đồng) — gộp bản chính + bản Dropbox '(conflicted copy)', giữ bản lấy
-    MỚI nhất. Sắp theo (ngày, hợp đồng); rỗng khi chưa có."""
+    MỚI nhất. Sắp theo (ngày, hợp đồng); rỗng khi chưa có. `strict` (đường GHI): file có mà không
+    đọc được ⇒ ném `StoreUnreadable`, không ghép vào bảng rỗng rồi đè mất lịch sử."""
     import pandas as pd
+    from vnstock_rollup import read_existing
     frames = []
     for pf in store_files(base):
+        if strict:
+            frames.append(read_existing(pf, lambda p: pd.read_parquet(p), _empty()))
+            continue
         try:
             frames.append(pd.read_parquet(pf))
         except Exception as e:                                     # noqa: BLE001
@@ -214,7 +221,10 @@ def seed(base: "Path | None" = None, *, path: "Path | None" = None, force: bool 
     rows = read_seed(path)
     if not rows:
         return {"status": "error", "error": f"không có file seed {Path(path or SEED_PATH).name}"}
-    cur = load(base)
+    try:
+        cur = load(base, strict=True)
+    except OSError as e:
+        return {"status": "error", "error": f"không đọc được kho {e}"}
     have = set(zip(cur["date"], cur["contract"])) if len(cur) else set()
     add = rows if force else [r for r in rows if (r["date"], r["contract"]) not in have]
     if not add:
@@ -236,19 +246,36 @@ def _weekdays_between(a: date, b: date) -> int:
     return sum(1 for i in range(1, (b - a).days + 1) if (a + timedelta(days=i)).weekday() < 5)
 
 
-def plan_refresh(today: date, last_date: "date | None", prefix: str) -> "list[dict]":
+def _since_by_contract(df, today: date) -> "dict[str, date]":
+    """{hợp đồng: ngày phải lấy lại từ đó} = min(phiên cuối CỦA NÓ, phiên hở đầu tiên trong HEAL_DAYS)
+    — phiên hở = hợp đồng khác có dòng mà nó không có, sau phiên đầu của nó. Chỉ dò HEAL_DAYS ngày:
+    nguồn có lỗ thật (seed: F2612 thiếu 20/04/2026), dò cả đời hợp đồng là hỏi lại mãi."""
+    lo = (today - timedelta(days=HEAL_DAYS)).isoformat()
+    sessions = sorted(d for d in set(df["date"]) if d >= lo)
+    out = {}
+    for c, days in df.groupby("contract")["date"]:
+        have = set(days)
+        hole = next((d for d in sessions if d > min(have) and d not in have), max(have))
+        out[c] = max(date.fromisoformat(min(hole, max(have))), today - timedelta(days=TAIL_MAX_DAYS))
+    return out
+
+
+def plan_refresh(today: date, last_date: "date | None", prefix: str, df=None) -> "list[dict]":
     """Lượt gọi cho mọi hợp đồng ứng viên, đủ dòng để phủ từ `since` tới hôm nay.
 
-    since = min(phiên cuối trong kho, hôm nay − 7 ngày). Mỗi phiên tính 2 dòng (mã KRX trả trùng)
-    + 2 dòng đệm; quá `PAGE_MAX` thì chia trang (dòng mới nhất ở trang 1)."""
-    since = min(last_date or today, today - timedelta(days=LOOKBACK_DAYS))
-    need = 2 * (_weekdays_between(since, today) + 1) + 2
-    size = max(PAGE_MIN, min(PAGE_MAX, need))
-    pages = math.ceil(need / size)
-    span = (today - since).days + 3
-    rng = next((r for r, d in _RANGES if d >= span), _RANGES[-1][0])
+    since = min(phiên cuối trong kho, hôm nay − 7 ngày); có `df` (kho) thì mỗi hợp đồng lùi thêm tới
+    phiên hở của RIÊNG nó (`_since_by_contract`), hợp đồng chưa có dòng nào hỏi một trang. Mỗi phiên
+    tính 2 dòng (mã KRX trả trùng) + 2 dòng đệm; quá `PAGE_MAX` thì chia trang (dòng mới nhất ở trang 1)."""
+    base = min(last_date or today, today - timedelta(days=LOOKBACK_DAYS))
+    own = _since_by_contract(df, today) if df is not None and len(df) else None
     plan = []
-    for c in candidates(today, since):
+    for c in candidates(today, base):
+        since = base if own is None else min(base, own.get(c, today - timedelta(days=HEAL_DAYS)))
+        need = 2 * (_weekdays_between(since, today) + 1) + 2
+        size = max(PAGE_MIN, min(PAGE_MAX, need))
+        pages = math.ceil(need / size)
+        span = (today - since).days + 3
+        rng = next((r for r, d in _RANGES if d >= span), _RANGES[-1][0])
         y, m = contract_ym(c)
         sym = krx_symbol(y, m)
         for i in range(1, pages + 1):
@@ -495,14 +522,22 @@ def refresh(now: "datetime | None" = None, *, force: bool = False, collect=None,
     if not enabled():
         return {"status": "disabled"}
     seeded = None
-    if not len(load(base)):
-        seeded = seed(base)
-    df = load(base)
+
+    def stop(e: OSError) -> dict:
+        return write_status({"run_at": now.isoformat(timespec="seconds"), "status": "error",
+                             "error": f"không đọc được kho {e}", "seeded": seeded}, meta)
+    try:
+        df = load(base, strict=True)
+        if not len(df):
+            seeded = seed(base)
+            df = load(base, strict=True)
+    except OSError as e:
+        return stop(e)
     last = date.fromisoformat(str(df["date"].max())) if len(df) else None
     expect = expect or expected_session(now)
     if not force and last and last >= expect:
         return {"status": "skipped", "reason": f"kho đã có phiên {last.isoformat()}", "seeded": seeded}
-    plan = plan_refresh(now.date(), last, ssi_prefix())
+    plan = plan_refresh(now.date(), last, ssi_prefix(), df)
     exchanges, err, info = _collect(plan, timeout_s, collect)
     if info.get("no_exe"):
         return {"status": "skipped", "reason": "máy này không có Claude Code CLI", "seeded": seeded}
@@ -523,7 +558,10 @@ def refresh(now: "datetime | None" = None, *, force: bool = False, collect=None,
         if not got:
             return {"status": "busy", "error": "kho đang bị tiến trình khác ghi — bỏ lượt này"}
         fetched_at = now.isoformat(timespec="seconds")
-        merged = merge(load(base), rows, source="ssi-mcp", fetched_at=fetched_at)
+        try:
+            merged = merge(load(base, strict=True), rows, source="ssi-mcp", fetched_at=fetched_at)
+        except OSError as e:
+            return stop(e)
         if rows:
             save(merged, base)
         new_last = str(merged["date"].max()) if len(merged) else None
@@ -571,7 +609,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if a.dry_run:
         df = load()
         last = date.fromisoformat(str(df["date"].max())) if len(df) else None
-        plan = plan_refresh(date.today(), last, ssi_prefix())
+        plan = plan_refresh(date.today(), last, ssi_prefix(), df)
         print(build_prompt(plan)[1])
         return 0
     if a.refresh or a.force:

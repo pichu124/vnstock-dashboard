@@ -87,7 +87,8 @@ def brief_lines(today: "date | None" = None, snap: "dict | None" = None) -> "lis
                  for name, c in (("Brent", br), ("WTI", wt)) if c]
         cv = s.get("curve")
         if cv:
-            parts.append(f"đường cong Brent {cv['shape']} (tháng gần − tháng kế {cv['m1_m2']['usd']:+.2f} USD)")
+            old = f"{_ddmm(cv['date'])} " if br and cv.get("date") and cv["date"] < br["date"] else ""
+            parts.append(f"đường cong Brent {old}{cv['shape']} (tháng gần − tháng kế {cv['m1_m2']['usd']:+.2f} USD)")
         lines.append("- Dầu (hợp đồng tháng gần): " + " · ".join(parts))
     dxy, vcb, room = s.get("DXY"), s.get("USDVND_VCB"), s.get("room")
     if dxy or vcb or s.get("usd_broad_est"):

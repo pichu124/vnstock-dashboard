@@ -281,3 +281,82 @@ def test_conflicted_year_dirs_clean_warehouse_is_silent(mini_warehouse):
     snap = collect(mini_warehouse)
     assert snap.conflicted_year_dirs == []
     assert not any("conflicted" in w.lower() for w in snap.warnings)
+
+
+# ── Nghỉ lễ ≠ thiếu dữ liệu (23/12) ─────────────────────────────────────────
+
+_NEW_YEAR = {"2027-01-01"}
+_TET = _NEW_YEAR | {"2027-02-04", "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10"}
+
+
+def _collect_on(tmp_path, monkeypatch, today: str, *, holidays=(), last="2100-01-01", tickers=8,
+                drop=lambda t, d: False, ran_at=None):
+    """Kho `tickers` mã đủ bar mọi ngày làm việc trừ `holidays`, tới `last` (trước `today`)."""
+    import datetime as dt
+    import vnstock_health as vh
+
+    class _D(dt.date):
+        @classmethod
+        def today(cls):
+            return dt.date.fromisoformat(today)
+    monkeypatch.setattr(vh, "date", _D)
+    days = [d.date() for d in pd.date_range("2026-09-01", today, freq="B")
+            if d.date().isoformat() not in holidays and d.date().isoformat() < min(today, last)]
+    for i in range(tickers):
+        t = f"AA{chr(65 + i)}"
+        mine = [d for d in days if not drop(i, d.isoformat())]
+        for y in sorted({d.year for d in mine}):
+            p = tmp_path / "prices" / f"ticker={t}" / f"year={y}"
+            p.mkdir(parents=True)
+            pd.DataFrame({"time": [d for d in mine if d.year == y], "close": 1.0, "volume": 1}) \
+                .to_parquet(p / "prices.parquet", index=False)
+    if ran_at:
+        (tmp_path / "_meta").mkdir()
+        (tmp_path / "_meta" / "pipeline_status.json").write_text(json.dumps(
+            {"updater": {"last_run_at": ran_at, "last_result": "success"}}))
+    return collect(tmp_path)
+
+
+@pytest.mark.parametrize("today, holidays", [
+    ("2026-12-23", ()), ("2027-01-04", _NEW_YEAR), ("2027-03-05", _TET), ("2027-03-18", _TET)])
+def test_holidays_are_not_missing_data(tmp_path, monkeypatch, today, holidays):
+    snap = _collect_on(tmp_path, monkeypatch, today, holidays=holidays)
+    assert snap.missing_rate_active_pct == 0.0 and snap.warnings == []
+
+
+def test_first_days_after_tet_with_the_updater_running_is_quiet(tmp_path, monkeypatch):
+    """Lượt 18:00 vẫn chạy sạch trong kỳ nghỉ mà không có bar nào mới ⇒ thị trường nghỉ, không phải hỏng."""
+    snap = _collect_on(tmp_path, monkeypatch, "2027-02-11", holidays=_TET, ran_at="2027-02-10T18:40:00")
+    assert snap.newest_bar == "2027-02-03" and snap.warnings == []
+
+
+@pytest.mark.parametrize("ran_at", [None, "2027-02-03T18:40:00"])
+def test_long_gap_without_updater_runs_warns_and_mentions_holidays(tmp_path, monkeypatch, ran_at):
+    snap = _collect_on(tmp_path, monkeypatch, "2027-02-11", holidays=_TET, ran_at=ran_at)
+    assert len(snap.warnings) == 1
+    assert "8 ngày" in snap.warnings[0] and "2027-02-03" in snap.warnings[0] and "nghỉ lễ" in snap.warnings[0]
+
+
+@pytest.mark.parametrize("today, last, ran_at", [
+    ("2026-12-23", "2026-12-17", None),                       # dừng thật giữa tuần thường
+    ("2026-12-23", "2026-11-02", None),                       # dừng hơn cả cửa sổ 30 phiên
+    ("2027-03-18", "2027-03-01", "2027-03-17T18:40:00"),      # chạy sạch mà nguồn đứng: dài hơn mọi kỳ nghỉ
+])
+def test_a_really_stopped_feed_still_warns(tmp_path, monkeypatch, today, last, ran_at):
+    snap = _collect_on(tmp_path, monkeypatch, today, last=last, ran_at=ran_at)
+    assert any(snap.newest_bar in w for w in snap.warnings), snap.warnings
+
+
+def test_many_tickers_missing_many_sessions_still_warns(tmp_path, monkeypatch):
+    """5/8 mã mất 6 phiên liền (updater lỗi phần lớn kho): các phiên đó vẫn LÀ phiên."""
+    snap = _collect_on(tmp_path, monkeypatch, "2026-12-23",
+                       drop=lambda i, d: i < 5 and "2026-12-10" <= d <= "2026-12-17")
+    assert snap.missing_rate_active_pct > 5
+    assert any("missing rate" in w for w in snap.warnings)
+    assert snap.missing_top[0]["missing"] == 6
+
+
+def test_stray_bar_on_a_holiday_is_not_a_session(tmp_path, monkeypatch):
+    snap = _collect_on(tmp_path, monkeypatch, "2026-12-23", tickers=12,
+                       drop=lambda i, d: i > 0 and d == "2026-12-10")
+    assert snap.missing_rate_active_pct == 0.0

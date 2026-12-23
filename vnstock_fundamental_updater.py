@@ -62,6 +62,7 @@ from vnstock_fund_periods import (LEDGER_NAME as PERIODS_LEDGER_NAME,
 
 warnings.filterwarnings("ignore")
 from vnstock_auth import keep_schema_warnings
+from vnstock_rollup import StoreUnreadable, read_existing
 
 keep_schema_warnings()
 console = Console()
@@ -100,13 +101,14 @@ def _get_stock_tickers() -> list[str]:
 
 
 def _load_existing() -> pd.DataFrame:
-    """Load bảng fundamentals hiện có."""
-    if FUND_PATH.exists():
-        try:
-            return pq.read_table(str(FUND_PATH)).to_pandas()
-        except Exception:
-            pass
-    return pd.DataFrame()
+    """Load bảng fundamentals hiện có; chưa có file ⇒ rỗng. Có mà không đọc được ⇒ ném
+    `StoreUnreadable`: coi là rỗng thì lượt ghi kế xoá cả kho (tái hiện 23/12: 300 → 3 dòng)."""
+    return read_existing(Path(FUND_PATH), lambda p: pq.read_table(str(p)).to_pandas(), pd.DataFrame())
+
+
+def _say_unreadable(e: StoreUnreadable) -> int:
+    console.print(f"[red]⛔ KHÔNG đọc được kho cơ bản: {e}[/red]", soft_wrap=True)
+    return EXIT_STORE_UNREADABLE
 
 
 def _save(df: pd.DataFrame):
@@ -149,8 +151,10 @@ def _save(df: pd.DataFrame):
 def _record_periods(df: pd.DataFrame) -> None:
     """Gấp kỳ BCTC vào sổ `fundamentals_periods.json` CẠNH `FUND_PATH` (test
     chuyển FUND_PATH sang tmp là sổ đi theo — bài học U17). Best-effort."""
+    ledger = Path(FUND_PATH).parent / PERIODS_LEDGER_NAME
     try:
-        n = record_frame(df, Path(FUND_PATH).parent / PERIODS_LEDGER_NAME)
+        read_existing(ledger, lambda p: json.loads(p.read_text(encoding="utf-8")), {})  # hỏng ⇒ không ghi đè
+        n = record_frame(df, ledger)
         if n:
             console.print(f"  [cyan]📑 Kỳ BCTC mới: {n} chỉ số (sổ kỳ đã ghi)[/cyan]")
     except Exception as e:
@@ -686,6 +690,7 @@ OUTAGE_STREAK  = 40
 CANARY_TICKERS = ("VCB", "FPT")
 CANARY_FAILS_TO_ABORT = 2    # một lần VCB tạm rỗng không được làm mất cả tuần
 EXIT_SOURCE_SILENT = 3       # mã thoát khi DỪNG vì nguồn câm (1 = traceback chưa bắt, phải khác)
+EXIT_STORE_UNREADABLE = 4    # mã thoát khi không đọc được `fundamentals.parquet` (chưa hỏi nguồn mã nào)
 RUN_STATUS_NAME = "fundamentals_run.json"
 LAST_RUN: dict = {}          # kết quả lượt gần nhất trong tiến trình này (CLI đọc để ra mã thoát)
 # Chạy chồng (01/12): máy tắt cả cuối tuần ⇒ lúc bật máy task T7 + task chạy bù CN cùng khởi
@@ -801,7 +806,18 @@ def update(
         LAST_RUN["skipped"] = msg
         return None
     all_tickers = tickers or _get_stock_tickers()
-    existing    = _load_existing()
+    try:
+        existing = _load_existing()
+    except StoreUnreadable as e:
+        _say_unreadable(e)
+        now = datetime.now().isoformat(timespec="seconds")
+        LAST_RUN.update({"date": now[:10], "started_at": now, "updated_at": now, "pid": os.getpid(),
+                         "machine": socket.gethostname(), "running": False, "total": len(all_tickers),
+                         "asked": 0, "aborted": f"không đọc được kho {e}",
+                         "store_unreadable": True})
+        if write_status is not False:       # cả lượt `--tickers`: đây là SỰ CỐ KHO, không xoá cờ nào
+            _write_run_status(dict(LAST_RUN))
+        return None
     _reset_source_errors()
     started_at = datetime.now().isoformat(timespec="seconds")
     if write_status is None:
@@ -1080,7 +1096,10 @@ def update(
 def check():
     """Xem trạng thái hiện tại của fundamentals warehouse."""
     all_tickers = _get_stock_tickers()
-    existing    = _load_existing()
+    try:
+        existing = _load_existing()
+    except StoreUnreadable as e:
+        return _say_unreadable(e)
 
     console.rule("[bold]📊 Fundamental Warehouse Status[/bold]")
     if existing.empty:
@@ -1231,7 +1250,10 @@ def diag(ticker: str):
 
 def report():
     """Báo cáo median P/E, ROE theo ngành."""
-    existing = _load_existing()
+    try:
+        existing = _load_existing()
+    except StoreUnreadable as e:
+        return _say_unreadable(e)
     if existing.empty:
         console.print("[yellow]⚠ Chưa có dữ liệu fundamentals.[/yellow]")
         return
@@ -1302,9 +1324,9 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.diag:
         diag(args.diag.upper())
     elif args.check:
-        check()
+        return check() or 0
     elif args.report:
-        report()
+        return report() or 0
     else:
         update(
             tickers=args.tickers,
@@ -1313,6 +1335,8 @@ def main(argv: "list[str] | None" = None) -> int:
             workers=args.workers,
             min_age_days=args.min_age_days,
         )
+        if LAST_RUN.get("store_unreadable"):
+            return EXIT_STORE_UNREADABLE
         if LAST_RUN.get("aborted"):
             return EXIT_SOURCE_SILENT   # log Weekend: `fundamentals exit 3` = dừng vì nguồn câm
     return 0
