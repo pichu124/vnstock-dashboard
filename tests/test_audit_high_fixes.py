@@ -137,6 +137,44 @@ def test_daily_limit_move_not_mistaken_for_unit_error():
     assert out["close"].iloc[0] == pytest.approx(11.5)
 
 
+@pytest.fixture
+def _penny_live(tmp_path, monkeypatch):
+    """PVX 0,6 nghìn VND cả năm 2026; trả hàm cuộn bar WSS thô (600 VND) của một ngày."""
+    import vnstock_rollup as vr
+    from datetime import date
+    monkeypatch.setattr(vr, "PRICES_DIR", tmp_path / "prices")
+    monkeypatch.setattr(vr, "ARCHIVE_DIR", tmp_path / "archive")
+    td = tmp_path / "prices" / "ticker=PVX"
+    vr._write_year(td, 2026, pd.DataFrame({
+        "time": [date(2026, 12, d) for d in (29, 30, 31)],
+        "open": .6, "high": .6, "low": .6, "close": .6, "volume": 1000}))
+
+    def roll(day: str):
+        f = tmp_path / f"bars_{day}.parquet"
+        pd.DataFrame({"ticker": ["PVX"] * 2, "time": pd.to_datetime([f"{day} 09:15", f"{day} 09:30"]),
+                      "open": 600.0, "high": 600.0, "low": 600.0, "close": 600.0, "volume": 1000}).to_parquet(f)
+        return vr.rollup_bars_file(f), td / f"year={day[:4]}" / "prices.parquet"
+    return td, roll
+
+
+def test_first_session_of_the_year_uses_last_year_as_unit_reference(_penny_live):
+    """04/01/2027: file năm mới chưa có ⇒ không mốc so ⇒ 600 VND vào kho thành 600 NGHÌN VND."""
+    td, roll = _penny_live
+    old = (td / "year=2026" / "prices.parquet").read_bytes()
+    stats, out = roll("2027-01-04")
+    df = pd.read_parquet(out)
+    assert stats["errors"] == 0 and df["close"].tolist() == [pytest.approx(0.6)]
+    assert [str(d)[:10] for d in df["time"]] == ["2027-01-04"]           # năm cũ chỉ để SO, không chép sang
+    assert (td / "year=2026" / "prices.parquet").read_bytes() == old
+
+
+def test_first_session_with_unreadable_last_year_is_skipped_not_guessed(_penny_live):
+    td, roll = _penny_live
+    (td / "year=2026" / "prices.parquet").write_bytes(b"cut")
+    stats, out = roll("2027-01-04")
+    assert stats["errors"] == 1 and not out.exists()
+
+
 # ═══ 4. Guard enforce_vnindex_change đọc cửa sổ từ chuỗi SAI ═════════════
 # Nhánh 2 khớp trên `out` (đã bị nhánh 1 đổi độ dài) nhưng đọc ngữ cảnh từ
 # `text` gốc → lệch vị trí → bỏ sót, hoặc tệ hơn là đè nhầm số GTGD.
@@ -146,7 +184,7 @@ def test_vnindex_guard_reads_context_from_shifted_string():
     ctx = {"vnindex_tech": {"day_change_pct": 0.31}}
     # nhánh 1 rút "giảm 111,222.333%" → "tăng 0.31%" (lệch 7 ký tự)
     text = ("VNINDEX giảm 111,222.333% so với phiên trước, và chỉ số này "
-            "giảm 2.50% so với đầu tuần.")
+            "giảm 2.50% khi đóng cửa.")
 
     out = vb.enforce_vnindex_change(text, ctx)
 

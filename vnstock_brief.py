@@ -1454,6 +1454,16 @@ def _market_overview_generated_at(
     return None
 
 
+def _breadth_session_date(path: "str | Path | None" = None) -> "str | None":
+    """Phiên mà A/D trong market_overview.json được ĐẾM; file cũ/thiếu ⇒ None."""
+    p = Path(path) if path else Path("data_warehouse/_meta/market_overview.json")
+    try:
+        d = (json.loads(p.read_text(encoding="utf-8")).get("breadth") or {}).get("session_date")
+        return str(d)[:10] if d else None
+    except Exception:
+        return None
+
+
 def market_data_freshness(
     data_date: str | None = None,
     overview_path: "str | Path | None" = None,
@@ -1474,6 +1484,10 @@ def market_data_freshness(
     """
     dd = data_date or effective_trading_date()
     ov = _market_overview_data_date(overview_path)
+    # Kho đồng bộ dở: vài mã đã có bar phiên này (`data_date`) nhưng độ rộng còn đếm ở phiên trước.
+    counted = _breadth_session_date(overview_path)
+    if ov and counted and counted < ov:
+        ov = counted
     stale = bool(ov and dd and ov < dd)
     reason = "prev_session" if stale else ""
     gen = _market_overview_generated_at(overview_path)
@@ -1545,7 +1559,8 @@ def _maybe_reconcile_overdue() -> int:
             return 0
         from vnstock_train import reconcile_recommendations
         summary = reconcile_recommendations(verbose=False)
-        return (int(summary.get("closed", 0)) + int(summary.get("stale", 0))
+        return (int(summary.get("closed", 0)) + int(summary.get("no_fill", 0))
+                + int(summary.get("stale", 0))
                 + int(summary.get("corp_action", 0)))
     except Exception:
         return 0
@@ -4745,6 +4760,33 @@ from vnstock_brief_guards import (  # noqa: F401  (re-export: giữ nguyên đư
     _risk_top_sell,
     _risk_watch_sr,
     _risk_weights,
+)
+from vnstock_brief_guards_numbers import (  # noqa: F401  (re-export)
+    _OTHER_INDEX,
+    _SUBJECT_RE,
+    _SUBJECT_TAIL_RE,
+    _CLAUSE_SEP_RE,
+    _NEUTRAL_WORDS,
+    _subjects,
+    _clause_heads,
+    _number_owner,
+    _line_before,
+    _PINNED_NEWS_RE,
+    _skip_pinned_news,
+    _LEVEL_OWNER_RE,
+    _other_index_level,
+    _BREADTH_WORD_RE,
+    _BREADTH_NOT_RE,
+    _COUNT,
+    _SPAN_END,
+    _PERIOD,
+    _AFTER_SPAN,
+    _PERIOD_AFTER_RE,
+    _PERIOD_BEFORE_RE,
+    _THIS_SESSION_RE,
+    _HYPOTHETICAL_RE,
+    _not_day_change,
+    _SESSION_COUNT_RE,
 )
 
 

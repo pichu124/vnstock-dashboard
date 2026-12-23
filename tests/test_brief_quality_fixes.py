@@ -332,3 +332,201 @@ def test_summary_marks_reliability(monkeypatch):
 def test_sample_threshold_is_at_least_three():
     """Chốt ngưỡng khỏi bị hạ xuống 1-2 cho 'đỡ trống bảng'."""
     assert vb._ACCURACY_MIN_SAMPLE >= 3
+
+
+# ═══ Guard số phải biết CON SỐ LÀ CỦA AI (rà 12/2026) ═════════════════════
+# Nhiều guard thấy "X% so với phiên trước" / "1,9xx.xx" / "phiên tăng" là ghi đè bằng số
+# VNINDEX hay GTGD, kể cả khi câu đang nói HPG, vàng, VN30… ⇒ guard tự tạo lỗi. Hai chiều:
+# câu ĐÚNG phải sống sót nguyên văn qua CẢ chuỗi, câu SAI vẫn phải bị sửa.
+
+_OWNER_CTX = {
+    "brief_type": "afternoon", "date": "2026-12-22", "today": "2026-12-22",
+    "vnindex_tech": {"close": 1734.75, "day_change_pct": -0.70, "ma20": 1748.80,
+                     "ma50": 1690.10, "ma200": 1712.40, "support_1": 1712.10,
+                     "support_2": 1690.25, "resistance_1": 1752.30, "resistance_2": 1771.90,
+                     "week_high": 1760.0, "week_low": 1715.0, "month_high": 1780.5,
+                     "month_low": 1680.2, "high_52w": 1902.1, "low_52w": 1445.64},
+    "breadth": {"above_ma200_pct": 26, "ad_ratio": 0.8},
+    "market_sentiment": {"mood": "📉 Tiêu cực", "momentum": -15, "signals": []},
+    "full_day_gtgd": 16000.0,
+    "full_day_gtgd_cmp": {"avg5": 14000.0, "avg20": 18000.0, "prev": 12000.0},
+}
+
+
+def _guarded(line: str, **extra) -> str:
+    """Một dòng TLDR đi qua đúng chuỗi guard thật; trả lại dòng đó, kiểm luôn idempotent."""
+    import copy
+
+    from vnstock_brief_guards import apply_brief_guards
+    src = f"## 🎯 TLDR\n{line}\n\n## 📊 Tổng kết phiên\nPhiên bình thường.\n"
+    out = apply_brief_guards(src, copy.deepcopy({**_OWNER_CTX, **extra}))
+    assert apply_brief_guards(out, copy.deepcopy({**_OWNER_CTX, **extra})) == out
+    return out.split("\n")[1]
+
+
+@pytest.mark.parametrize("line", [
+    # % so với phiên trước của mã / ngành / hàng hoá / chỉ số khác / chỉ báo
+    "HPG tăng 3.2% so với phiên trước, khối lượng lớn.",
+    "HPG tăng 3.2% so với phiên trước.",
+    "HPG đóng cửa 27,500, tăng 3.2% so với phiên trước.",
+    "SSI +4.5% so với phiên trước nhờ dòng tiền vào Chứng khoán.",
+    "Nhóm Thép tăng 1.8% so với phiên trước, ngược dòng chỉ số.",
+    "Dầu Brent tăng 2.1% so với phiên trước, hỗ trợ nhóm dầu khí.",
+    "Vàng SJC cao hơn 1.5% so với phiên trước.",
+    "S&P 500 giảm 1.2% so với phiên trước.",
+    "Lãi suất qua đêm giảm 0.3% so với phiên trước.",
+    "VNINDEX giảm 0.70%, cà phê tăng 2.1% so với phiên trước.",
+    "RSI thấp hơn phiên trước, động lượng yếu dần.",
+    "Độ rộng thấp hơn phiên trước.",
+    "HPG có khối lượng tăng 45% so với phiên trước.",
+    "Khối lượng HPG +45% so với TB20 phiên.",
+    # VNINDEX nhưng khung khác 1 phiên, hoặc % của mã đứng sau VNINDEX
+    "VNINDEX giảm 2.5% trong tuần này.",
+    "Tuần này VNINDEX giảm 2.5%.",
+    "VNINDEX tăng 18.3% từ đầu năm.",
+    "Từ đầu năm, VNINDEX tăng 18.3%.",
+    "VNINDEX tăng 18.3% YTD.",
+    "VNINDEX giảm 1.9% sau 5 phiên.",
+    "VNINDEX giảm 8.8% so với đỉnh 52 tuần.",
+    "VNINDEX giảm 0.70%, FPT giảm 2.4% là mã kéo lùi mạnh nhất.",
+    "VNINDEX đi ngang, FPT tăng 3.2% kéo chỉ số.",
+    # % không dấu trong ngoặc không nói chiều
+    "VNINDEX đóng cửa 1,734.75, thấp hơn MA20 (0.8%).",
+    "Giá đóng cửa thấp hơn đỉnh tháng (2.6%) nhưng cao hơn MA50 (2.6%).",
+    # vế trái phép so là số "tỷ" GẦN từ so sánh, không phải số đầu dòng
+    "Khối ngoại bán ròng 380 tỷ, GTGD 16,000 tỷ cao hơn 14% so với TB5 phiên (14,000 tỷ).",
+    "GTGD 16,000 tỷ, trong đó khối ngoại bán 380 tỷ, cao hơn 14% so với TB5 phiên (14,000 tỷ).",
+    # đếm phiên / chuỗi phiên không phải nhãn phiên nay
+    "VNINDEX đóng cửa giảm 0.70% sau 3 phiên tăng liên tiếp.",
+    "VNINDEX đóng cửa giảm 0.70%, chấm dứt chuỗi 4 phiên tăng điểm.",
+    "VNINDEX đóng cửa giảm 0.70%, tuần này có 3 phiên tăng và 2 phiên giảm.",
+    "VNINDEX đóng cửa giảm 0.70%, cắt chuỗi phiên tăng.",
+    "HPG đóng cửa 27,500, phiên tăng thứ ba liên tiếp.",
+    # tính từ của chủ thể khác đứng sau "độ rộng"
+    "Độ rộng yếu, khối ngoại bán ròng mạnh ở Ngân hàng.",
+    "Độ rộng thu hẹp, chỉ 26% mã trên MA200, dòng tiền tập trung mạnh vào Thép.",
+    "Độ rộng yếu, lực cầu mạnh chỉ có ở Thép.",
+    "Độ rộng chưa tích cực.",
+    # mức của chỉ số khác / hợp đồng tương lai
+    "VN30 đóng cửa 1,905.32, giảm mạnh hơn VNINDEX.",
+    "VN30-Index đóng cửa tại 1,952.40 điểm.",
+    "Hợp đồng VN30F1M chốt 1,948.50, basis -3.90 điểm.",
+    "VNINDEX đóng cửa 1,734.75, trong khi VN30 chốt 1,952.40.",
+    "Khối ngoại bán ròng 1,032.50 tỷ trong tuần.",
+    "Nếu VNINDEX giảm 2% thì hạ tỷ trọng.",
+    # thanh khoản của mã / ngành mở đầu dòng, không phải GTGD thị trường
+    "HPG tăng 3.2%, khối lượng cao hơn 45% so với TB20 phiên.",
+    "HPG (+3.2%), thanh khoản tăng 45% so với phiên trước.",
+    "HPG bật mạnh, khối lượng tăng 45% so với phiên trước.",
+    "1. **HPG** — Giá 27,500, KLGD +45% so với TB20 phiên.",
+    "Nhóm Ngân hàng dẫn dắt với GTGD 5,200 tỷ, tăng 25% so với phiên trước.",
+    "GTGD ngành Thép 1,200 tỷ, tăng 50% so với phiên trước.",
+    "Khối lượng khớp lệnh HPG đạt 50 triệu cp, gấp đôi, tăng 100% so với phiên trước.",
+    "VNINDEX đóng cửa -0.70%. HPG đóng cửa 27,500, phiên tăng thứ ba liên tiếp.",
+    # chữ đã mang dấu, có trạng từ chen giữa
+    "GTGD 16,000 tỷ, giảm mạnh 11% so với TB20 phiên.",
+    "GTGD 16,000 tỷ, giảm khoảng 11% so với TB20 phiên.",
+    "GTGD 16,000 tỷ, thấp hơn khoảng 11% so với TB20 phiên.",
+    "Trong 5 phiên gần nhất, VNINDEX giảm 1.9%.",
+    "Sau 5 phiên, VNINDEX giảm 1.9%.",
+    "Độ rộng yếu, lực cầu tích cực ở vài mã.",
+])
+def test_guards_leave_correct_facts_of_other_subjects_alone(line):
+    assert _guarded(line) == line
+
+
+@pytest.mark.parametrize("line, good, bad", [
+    ("VNINDEX đóng cửa 1,734.75, tăng -24% so với phiên trước.",
+     "giảm 0.70% so với phiên trước", "24%"),
+    ("Chỉ số tăng mạnh +51% so với phiên trước.", "giảm 0.70% so với phiên trước", "51%"),
+    ("Thị trường tăng 1.2% so với phiên trước.", "giảm 0.70% so với phiên trước", "1.2%"),
+    ("Đóng cửa tăng 1.2% so với phiên trước.", "giảm 0.70% so với phiên trước", "1.2%"),
+    ("FPT tăng 3.2%, VNINDEX tăng 1.2% so với phiên trước.",
+     "FPT tăng 3.2%, VNINDEX giảm 0.70% so với phiên trước", "1.2%"),
+    ("**Kết quả phiên:** VNINDEX đóng cửa giảm 1.36% / GTGD 16,000 tỷ.",
+     "VNINDEX đóng cửa giảm 0.70%", "1.36%"),
+    ("Từ đầu năm VNINDEX tăng 18.3%, phiên nay giảm 2.5%.",
+     "tăng 18.3%, phiên nay giảm 0.70%", "2.5%"),
+    ("GTGD 16,000 tỷ, tăng 10% so với phiên trước.", "tăng 33% so với phiên trước", "10%"),
+    ("VNINDEX giảm 0.70%, thanh khoản tăng 10% so với phiên trước.",
+     "thanh khoản tăng 33% so với phiên trước", "10%"),
+    ("Thanh khoản toàn thị trường thấp hơn phiên trước.", "cao hơn phiên trước", "thấp hơn"),
+    ("GTGD 16,000 tỷ (+4% vs TB5 phiên, +10% vs phiên trước).",
+     "+14% vs TB5 phiên, +33% vs phiên trước", "+10%"),
+    ("Thanh khoản thấp hơn TB5 phiên (+14%).", "cao hơn TB5 phiên (+14%)", "thấp hơn"),
+    ("Khối ngoại bán ròng 380 tỷ, GTGD 16,000 tỷ thấp hơn 14% so với TB5 phiên (14,000 tỷ).",
+     "GTGD 16,000 tỷ cao hơn 14%", "thấp hơn"),
+    ("VNINDEX đóng cửa -0.70%, một phiên tăng điểm nhẹ sau 3 phiên giảm.",
+     "một phiên giảm điểm nhẹ sau 3 phiên giảm", "tăng"),
+    ("Độ rộng thị trường tích cực, khối ngoại bán ròng mạnh.",
+     "Độ rộng thị trường trái chiều, khối ngoại bán ròng mạnh", "tích cực"),
+    ("Độ rộng, với 26% mã trên MA200, vẫn tích cực.", "vẫn trái chiều", "tích cực"),
+    ("Kịch bản chính: VNINDEX đóng cửa trên 1,801.99.", "trên 1,780.50", "1,801.99"),
+    ("VN30 chốt 1,952.40, VNINDEX hướng lên 1,801.99.",
+     "VN30 chốt 1,952.40, VNINDEX hướng lên 1,780.50", "1,801.99"),
+    ("VNINDEX thua VN30, mốc cần giữ 1,801.99.", "mốc cần giữ 1,780.50", "1,801.99"),
+    # chủ của mốc "đóng cửa" quyết, không phải chủ thể gần chữ "phiên"
+    ("VNINDEX đóng cửa 1,734.75 (-0.70%), GTGD 16,000 tỷ, khối ngoại bán ròng 380 tỷ — phiên "
+     "tăng điểm nhẹ.", "— phiên giảm điểm nhẹ", "phiên tăng"),
+    ("VNINDEX đóng cửa 1,734.75 (-0.70%) nhờ VCB và VHM — phiên tăng điểm nhẹ.",
+     "— phiên giảm điểm nhẹ", "phiên tăng"),
+    ("**Kết quả phiên:** VNINDEX 1,734.75 (-0.70%), RSI 48 — phiên tăng điểm.",
+     "— phiên giảm điểm", "phiên tăng"),
+    # khung tuần / "sau N phiên …" chỉ là bối cảnh của một % trong ngày
+    ("Chốt tuần, VNINDEX tăng 1.2% trong phiên hôm nay.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("Khép lại tuần này, VNINDEX tăng 1.2% trong phiên hôm nay.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("Phiên đầu tuần này VNINDEX tăng 1.2%.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("Phiên thứ Ba tuần này, VNINDEX tăng 1.2%.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("VNINDEX tăng 1.2% so với phiên cuối tuần trước.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("VNINDEX đóng cửa 1,734.75 dù HPG đóng cửa tăng, phiên tăng điểm.",
+     "phiên giảm điểm", "phiên tăng"),
+    ("Sau 5 phiên điều chỉnh, VNINDEX tăng 1.2%.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("Sau hai tuần đi ngang, VNINDEX tăng 1.2%.", "VNINDEX giảm 0.70%", "1.2%"),
+    ("VNINDEX tăng 1.2% sau 2 phiên giằng co.", "VNINDEX giảm 0.70%", "1.2%"),
+    # chủ thể chen giữa không giành chủ ngữ của VNINDEX / GTGD
+    ("VNINDEX, với lực đỡ từ VHM và VIC, tăng 1.2% so với phiên trước.", "giảm 0.70%", "1.2%"),
+    ("VNINDEX chịu sức ép từ khối ngoại, tăng 1.2% so với phiên trước.", "giảm 0.70%", "1.2%"),
+    ("VNINDEX được nhóm Ngân hàng nâng đỡ, tăng 1.2% so với phiên trước.", "giảm 0.70%", "1.2%"),
+    ("Sàn HOSE tăng 1.2% so với phiên trước.", "giảm 0.70%", "1.2%"),
+    ("GTGD đạt 16,000 tỷ, trong đó VHM chiếm 9%, thấp hơn 25% so với TB5 phiên.",
+     "cao hơn 14% so với TB5 phiên", "25%"),
+    ("GTGD 16,000 tỷ, dẫn đầu là nhóm Ngân hàng, thấp hơn trung bình 5 phiên.",
+     "cao hơn trung bình 5 phiên", "thấp hơn"),
+    ("GTGD 16,000 tỷ, khối ngoại bán ròng 380 tỷ, tăng 10% so với phiên trước.",
+     "tăng 33% so với phiên trước", "10%"),
+    ("GTGD 16,000 tỷ, cải thiện 10% so với phiên trước.", "33% so với phiên trước", "10%"),
+    ("Nhóm Thép dẫn dắt, thanh khoản toàn thị trường tăng 10% so với phiên trước.",
+     "tăng 33% so với phiên trước", "10%"),
+    ("GTGD 16,000 tỷ, giảm khoảng 20% so với TB20 phiên.", "giảm khoảng 11% so với TB20", "20%"),
+    ("Độ rộng hồi phục tích cực dù chỉ 26% mã trên MA200.", "hồi phục trái chiều", "tích cực"),
+    ("Độ rộng cải thiện, tích cực với 26% mã trên MA200.", "cải thiện, trái chiều", "tích cực"),
+    ("Độ rộng không còn yếu, chuyển sang tích cực.", "chuyển sang trái chiều", "tích cực"),
+])
+def test_guards_still_correct_wrong_index_and_gtgd_claims(line, good, bad):
+    out = _guarded(line)
+    assert good in out and bad not in out
+
+
+def test_pinned_headlines_are_not_rewritten_by_number_guards():
+    from vnstock_brief_guards import apply_brief_guards
+    titles = ["Giá vàng tăng 2.1% so với phiên trước, lên đỉnh 3 tháng",
+              "Dầu Brent giảm 3.4% so với phiên trước sau quyết định của OPEC+",
+              "VN-Index tăng 1.2% trong phiên sáng 21/12, hướng lên 1,801.99",
+              "Thanh khoản thấp hơn phiên trước, đóng cửa phiên tăng điểm"]
+    ctx = {**_OWNER_CTX, "market_news": [
+        {"title": t, "_sentiment": "neutral", "_impact": "", "source_feed": "CafeF",
+         "_date_sort": "2026-12-22"} for t in titles]}
+    out = apply_brief_guards(
+        "## 📊 Tổng kết phiên\nVNINDEX tăng 1.2% so với phiên trước.\n\n"
+        "## 📰 Tin kinh tế/chính trị\n- x\n", ctx)
+    for t in titles:
+        assert t in out
+    assert "VNINDEX giảm 0.70% so với phiên trước" in out      # ngoài mục tin vẫn sửa
+
+
+def test_unsigned_pct_after_lower_word_reads_as_negative():
+    """"thấp hơn 11% so với TB20" ĐÚNG từng bị đổi thành "thấp hơn -11%"."""
+    good = "GTGD 16,000 tỷ, thấp hơn 11% so với TB20 phiên."
+    assert good in _guarded(good)
+    assert good in _guarded("GTGD 16,000 tỷ, thấp hơn 30% so với TB20 phiên.")
+    assert "cao hơn 14% so với TB5" in _guarded("GTGD 16,000 tỷ, cao hơn 14% so với TB5 phiên.")

@@ -1378,7 +1378,7 @@ def test_close_1407_guard_regressions():
     # ctx đầy đủ → Form 1 (nguồn chân lý) vẫn thắng như cũ
     ctx4 = {"full_day_gtgd": 15513.6,
             "full_day_gtgd_cmp": {"prev": 19751.0, "avg5": 16800.0}}
-    assert "-21% so phiên trước" in vb.enforce_gtgd_baseline_pct(t4, ctx4)
+    assert "giảm 21% so phiên trước" in vb.enforce_gtgd_baseline_pct(t4, ctx4)
 
 
 def test_nn_frame_label_lowercase_sector_far_from_number_telegram_290():
@@ -2678,6 +2678,15 @@ def test_market_data_freshness_fresh_when_same_day_and_after_the_close(tmp_path)
     fr = market_data_freshness(data_date="2026-06-09", overview_path=p)
     assert fr["stale"] is False
     assert fr["stale_blocks"] == []
+
+
+def test_market_data_freshness_uses_the_session_breadth_was_counted_on(tmp_path):
+    """Vài mã đã có bar 09/06 nhưng độ rộng còn đếm ở phiên 08/06 ⇒ stale."""
+    p = tmp_path / "market_overview.json"
+    p.write_text('{"data_date": "2026-06-09", "generated_at": "2026-06-09 18:30:00", '
+                 '"breadth": {"session_date": "2026-06-08"}}')
+    fr = market_data_freshness(data_date="2026-06-09", overview_path=p)
+    assert (fr["stale"], fr["reason"], fr["overview_date"]) == (True, "prev_session", "2026-06-08")
 
 
 def test_market_data_freshness_same_day_but_mid_session_is_stale(tmp_path):

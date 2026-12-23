@@ -14,6 +14,7 @@ Guard trong file này KHÔNG tự chạy: phải được nối vào `apply_brie
 """
 from __future__ import annotations
 
+import functools
 import re as _re
 
 from vnstock_brief_canon import (
@@ -35,6 +36,117 @@ from vnstock_brief_guards_common import (
     ta_rewrite_insight,
     ta_subject,
 )
+
+
+# ── CON SỐ LÀ CỦA AI — dùng chung cho các guard ghi đè bằng số VNINDEX / GTGD ───────────────
+# Danh sách "sym"/"other" chỉ cần đủ để KHÔNG đụng; chủ thể lạ ("cà phê") rơi vào "?" nhờ
+# `_NEUTRAL_WORDS`, nên thiếu một tên ở đây không làm guard ghi đè nhầm.
+_GTGD_SUBJ = ("GTGD", "KLGD", "thanh khoản", "giá trị giao dịch", "giá trị khớp lệnh",
+              "khối lượng", "khớp lệnh")
+_IDX_SUBJ = ("VN[- ]?Index", "VNI", "HOSE", "chỉ số", "(?<!toàn )thị trường")
+_OTHER_INDEX = (r"VN30\w*|VN100|VNMID|VNSML|HNX\w*|UPCOM|(?!VN[- ]?Index)\w+-Index|S&P(?:\s*500)?|"
+                r"Dow(?: Jones)?|Nasdaq|Nikkei|Hang Seng|Kospi|Shanghai|FTSE|MSCI|DXY")
+_SUBJECT_RE = _re.compile(
+    r"(?P<gtgd>\b(?i:" + "|".join(_GTGD_SUBJ) + r")\b)"
+    r"|(?P<other>\b(?i:" + _OTHER_INDEX + r"|(?:chứng khoán|thị trường) (?:Mỹ|châu Á|châu Âu|"
+    r"thế giới|quốc tế)|vàng|bạc|dầu|Brent|WTI|bitcoin|tỷ giá|lãi suất|lợi suất|trái phiếu|"
+    r"phái sinh|hợp đồng|basis|MACD|RSI|ATR|ADX|USD|CPI|PMI|GDP|độ rộng|momentum|động lượng|"
+    r"tâm lý|mã|khối ngoại|nước ngoài|tự doanh|NN|dòng tiền|vốn hóa|margin)\b)"
+    # Mã / ngành: thứ có thanh khoản RIÊNG
+    r"|(?P<sym>\b(?i:nhóm|ngành|cổ phiếu|ngân hàng|bất động sản|thép|(?<!thị trường )chứng khoán|"
+    r"bán lẻ|công nghệ|họ VIN)\b"
+    r"|\b(?!VNI\b|VND\b|HSX\b|EOD\b|ATC\b|ATO\b|TB\d|MA\d)[A-Z][A-Z0-9]{2}\b)"
+    r"|(?P<idx>\b(?i:" + "|".join(_IDX_SUBJ) + r")\b)")
+# "thanh khoản (của) thị trường", "độ rộng toàn thị trường": đuôi là bổ nghĩa, không phải chủ ngữ mới.
+_SUBJECT_TAIL_RE = _re.compile(
+    r"(?:\s+(?:của|trên|toàn|cả|chung|sàn|thị trường|VN[- ]?Index|HOSE)\b)+", _re.IGNORECASE)
+_CLAUSE_SEP_RE = _re.compile(
+    r"[,;]\s|[(/|—–:]|\s-\s|\b(?:và|nhưng|còn|trong khi|trong đó|khi|dù|song|với)\b", _re.IGNORECASE)
+_NEUTRAL_WORDS = frozenset(
+    "phiên hôm nay này ngày toàn cả thị trường đóng cửa chốt kết thúc quả sáng chiều cuối đầu điểm "
+    "mức tại ở về quanh lên xuống đạt mất ghi nhận vẫn đã đang cũng lại thêm bị có tiếp tục đảo quay "
+    "bật hồi phục cải thiện rơi tăng giảm cao thấp hơn nhẹ mạnh sâu tương ứng đương tức chỉ khoảng "
+    "sau đó tổng số tldr".split())
+
+
+def _subjects(clause: str) -> list[tuple[str, int, str]]:
+    """[(loại, vị trí, đuôi bổ nghĩa)] của các chủ thể trong một mệnh đề, theo thứ tự."""
+    found, pos = [], 0
+    while m := _SUBJECT_RE.search(clause, pos):
+        tail = _SUBJECT_TAIL_RE.match(clause, m.end()) if m.lastgroup != "idx" else None
+        pos = tail.end() if tail else m.end()
+        found.append((m.lastgroup, m.start(), tail.group(0).lower() if tail else ""))
+    return found
+
+
+def _clause_heads(text: str) -> list[str]:
+    """Chủ ngữ (chủ thể ĐẦU) của từng mệnh đề có nêu ai. "GTGD ngành Thép" là của ngành Thép."""
+    heads = []
+    for clause in _CLAUSE_SEP_RE.split(text):
+        subj = _subjects(clause)
+        own = next((x for x in subj if x[0] in ("sym", "other")), None)
+        if own and subj[0][0] == "gtgd" and not _re.search(r"\d", clause[:own[1]]):
+            subj = [own]
+        if subj:
+            heads.append(subj[0][0])
+    return heads
+
+
+def _number_owner(before: str) -> "str | None":
+    """Chủ nhân của con số đứng ngay sau ``before`` (đoạn từ đầu dòng tới số): "idx" (VNINDEX /
+    thị trường), "gtgd" (thanh khoản thị trường), "other" (mã, ngành, vàng, VN30, RSI…), "?" (chủ
+    thể lạ — không đoán), None (cả dòng không nêu ai).
+
+    Mệnh đề chứa số có nêu ai thì là người đó. Không thì theo chủ ngữ của câu, rồi của dòng: mở
+    bằng VNINDEX/GTGD ⇒ mệnh đề chen giữa ("khối ngoại bán ròng …,") không giành được con số;
+    mở bằng mã/ngành ⇒ thanh khoản phía sau là của mã/ngành đó."""
+    before = _re.sub(r"\([^()]*\)", " ", before)
+    sentence = _re.split(r"[.!?;]\s+", before)[-1]
+    clause = _CLAUSE_SEP_RE.split(sentence)[-1]
+
+    subj = _subjects(clause)
+    if subj:
+        kind, _, tail = subj[-1]
+        if kind == "gtgd" and "thị trường" not in tail:
+            if len(subj) > 1 and subj[-2][0] in ("sym", "other"):
+                return "other"                    # "HPG có khối lượng tăng 45%"
+            if any(h[0] == "sym" and "idx" not in h
+                   for h in (_clause_heads(sentence), _clause_heads(before))):
+                return "other"
+        return "other" if kind == "sym" else kind
+    for scope in (clause, sentence, before):
+        heads = _clause_heads(scope)
+        if heads:
+            if heads[0] in ("idx", "gtgd"):
+                return [h for h in heads if h in ("idx", "gtgd")][-1]
+            own_gtgd = heads[-1] == "gtgd" and heads[0] == "sym" and "idx" not in heads
+            return "other" if own_gtgd or heads[-1] == "sym" else heads[-1]
+        if set(_re.findall(r"[^\W\d_]+", scope.lower())) - _NEUTRAL_WORDS:
+            return "?"
+    return None
+
+
+def _line_before(m: "_re.Match") -> str:
+    """Đoạn từ đầu dòng tới match."""
+    return m.string[m.string.rfind("\n", 0, m.start()) + 1:m.start()]
+
+
+# Dòng tin 📰/📚 do CODE in ("- 🔴 [2026-12-22] tiêu đề…"): tiêu đề là chữ của báo, không phải
+# lời model ⇒ guard số không được sửa.
+_PINNED_NEWS_RE = _re.compile(r"^- (?:\S+ )?\[(?:\d{4}-\d{2}-\d{2}|\?)\] .*$", _re.MULTILINE)
+
+
+def _skip_pinned_news(guard):
+    @functools.wraps(guard)
+    def wrapper(text: str, ctx: "dict | None" = None) -> str:
+        kept = _PINNED_NEWS_RE.findall(text or "")
+        if not kept:
+            return guard(text, ctx)
+        out = guard(_PINNED_NEWS_RE.sub("\x00", text), ctx)
+        for line in kept:
+            out = out.replace("\x00", line, 1)
+        return out
+    return wrapper
 
 
 def enforce_risk_numbers(text: str, ctx: dict) -> str:
@@ -354,6 +466,20 @@ def enforce_sr_direction(text: str, ctx: dict) -> str:
     return out
 
 
+# Chủ của một mức điểm: VNINDEX, hay chỉ số / hợp đồng khác (mức của nó không có trong ctx).
+_LEVEL_OWNER_RE = _re.compile(r"\b(?:(?P<vni>VN[- ]?Index|VNI)|(?P<other>" + _OTHER_INDEX + r"))\b",
+                              _re.IGNORECASE)
+
+
+def _other_index_level(m: "_re.Match") -> bool:
+    """Mệnh đề chứa số nêu chỉ số nào thì là của nó; không nêu ⇒ của VNINDEX nếu dòng có VNINDEX."""
+    before = _re.sub(r"\([^()]*\)", " ", _line_before(m))
+    line = [o.lastgroup for o in _LEVEL_OWNER_RE.finditer(before)]
+    clause = [o.lastgroup for o in _LEVEL_OWNER_RE.finditer(_re.split(r"[,;]\s", before)[-1])]
+    return clause[-1] == "other" if clause else bool(line) and "vni" not in line
+
+
+@_skip_pinned_news
 def enforce_scenario_levels(text: str, ctx: dict) -> str:
     """Pin a fabricated precise VNINDEX level to the nearest real data level.
 
@@ -379,17 +505,18 @@ def enforce_scenario_levels(text: str, ctx: dict) -> str:
 
     def _pin(m: "_re.Match") -> str:
         v = _parse_vn_number(m.group(0))
-        if v is None or not (800 <= v <= 2500):
+        if v is None or not (800 <= v <= 2500) or _other_index_level(m):
             return m.group(0)
         nk = min(known, key=lambda k: abs(k - v))
         return m.group(0) if abs(v - nk) <= max(2.0, 0.0015 * v) else f"{nk:,.2f}"
-    out = _re.sub(r"\b[12],\d{3}\.\d{2}\b", _pin, text)
+    # Có đơn vị tiền theo sau ("bán ròng 1,032.50 tỷ", "vàng 2,450.10 USD") thì không phải điểm
+    out = _re.sub(r"\b[12],\d{3}\.\d{2}\b(?!\s*(?:tỷ|triệu|đồng|USD))", _pin, text)
 
     if isinstance(close, (int, float)):
         def _lbl(m: "_re.Match") -> str:
             v = _parse_vn_number(m.group(1))
             kind = m.group(2).lower()
-            if v is None:
+            if v is None or _other_index_level(m):
                 return m.group(0)
             low = "đáy" in kind or "thấp" in kind
             high = "đỉnh" in kind or "cao" in kind
@@ -628,12 +755,7 @@ def enforce_gtgd_compare_frame(text: str, ctx: dict) -> str:
     return "\n".join(lines) if changed else text
 
 
-# Từ khoá CHỦ NGỮ cho `enforce_gtgd_baseline_pct` (vế "phiên trước" dùng chung cho % đổi chỉ số
-# và % đổi GTGD — chỉ pin khi chủ ngữ gần nhất là GTGD).
-_IDX_SUBJ = ("vnindex", "vn-index", "chỉ số", "đóng cửa")
-_GTGD_SUBJ = ("gtgd", "thanh khoản", "giá trị giao dịch", "khối lượng")
-
-
+@_skip_pinned_news
 def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     """In the CLOSE GTGD comparison, each % must match ITS baseline, in BOTH
     surface forms. Observed 12/06:
@@ -674,17 +796,13 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
             r"\(\s*([\d.,]+)\s*tỷ\s+vs\.?\s+([\d.,]+)\s*tỷ\s*\))",
             _fix3, text)
 
-    def _index_subject(m: "_re.Match") -> bool:
-        """CHỦ NGỮ của mệnh đề là CHỈ SỐ, không phải GTGD (close 12/11/2026 #948: "VNINDEX
-        đóng cửa 1,734.75 (-0.70% so với phiên trước)" / "VNINDEX mất 0.70% so với phiên
-        trước" bị đè thành +34% — % đổi GTGD). Nhìn lùi tới đầu dòng (≤90 ký tự): có từ chỉ
-        số mà SAU nó không có từ GTGD ⇒ đây là % đổi chỉ số, để `enforce_vnindex_change` lo."""
-        src, st = m.string, m.start()
-        lo = max(src.rfind("\n", 0, st) + 1, st - 90)
-        before = src[lo:st].lower()
-        idx = max(before.rfind(k) for k in _IDX_SUBJ)
-        gtgd = max(before.rfind(k) for k in _GTGD_SUBJ)
-        return idx >= 0 and gtgd < idx
+    def _not_gtgd(m: "_re.Match", bv: float) -> bool:
+        """% này KHÔNG phải của GTGD thị trường ⇒ để yên. "phiên trước" là vế so sánh của mọi thứ
+        (close 12/11/2026 #948: "VNINDEX mất 0.70% so với phiên trước" bị đè thành +34%; "RSI thấp
+        hơn phiên trước") ⇒ chỉ sửa khi chủ ngữ gần nhất là GTGD. "TB N phiên" hầu như luôn là
+        GTGD ⇒ chỉ chừa khi câu nêu rõ chủ thể khác ("khối lượng HPG +45% so với TB20")."""
+        owner = _number_owner(_line_before(m))
+        return owner != "gtgd" if bv == cmp.get("prev") else owner in ("idx", "other")
 
     def _base_v(base_low: str) -> "float | None":
         # Require an explicit GTGD-baseline phrase ("TB"/"trung bình"/"phiên
@@ -704,10 +822,16 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     # Form 1: "±N% vs/so <baseline>"  (number precedes the baseline)
     def _fix1(m: "_re.Match") -> str:
         bv = _base_v(m.group(3).lower())
-        if not bv or (bv == cmp.get("prev") and _index_subject(m)):
+        if not bv or _not_gtgd(m, bv):
             return m.group(0)
         correct = (F / bv - 1) * 100
         cur = _parse_vn_number(m.group(1))
+        # "thấp hơn 11%" = −11%: chữ đã mang dấu, đừng chèn thêm "-"
+        if (correct < 0 and m.group(1)[0] not in "+-"
+                and _re.search(r"(?:thấp hơn|giảm)" + _ADVERB + r"(?:\s+(?:khoảng|gần|hơn|tới|chừng))?\s*$",
+                               _line_before(m), _re.IGNORECASE)):
+            return (m.group(0) if cur is not None and abs(cur + correct) <= 1
+                    else f"{-correct:.0f}{m.group(2)}{m.group(3)}")
         return (m.group(0) if cur is not None and abs(cur - correct) <= 1
                 else f"{correct:+.0f}{m.group(2)}{m.group(3)}")
     # Stop the baseline capture at a clause boundary ("và"/"nhưng"), not just at
@@ -724,7 +848,7 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     # Form 2: "<baseline> (±N%)"  (baseline precedes the parenthetical %)
     def _fix2(m: "_re.Match") -> str:
         bv = _base_v(m.group(1).lower())
-        if not bv or (bv == cmp.get("prev") and _index_subject(m)):
+        if not bv or _not_gtgd(m, bv):
             return m.group(0)
         correct = (F / bv - 1) * 100
         cur = _parse_vn_number(m.group(2))
@@ -743,7 +867,7 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     # sau % nên "±N% vs TB5" (đã qua Form 1) không bị xử lần 2.
     def _fix4(m: "_re.Match") -> str:
         bv = _base_v(m.group(3).lower())
-        if not bv or (bv == cmp.get("prev") and _index_subject(m)):
+        if not bv or _not_gtgd(m, bv):
             return m.group(0)
         correct = (F / bv - 1) * 100
         cur = _parse_vn_number(m.group(1))
@@ -760,7 +884,7 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     # nhiễu quanh mốc bằng; idempotent (khớp → no-op); bỏ mệnh đề "sáng".
     def _fix5(m: "_re.Match") -> str:
         bv = _base_v(m.group(3).lower())
-        if not bv or (bv == cmp.get("prev") and _index_subject(m)):
+        if not bv or _not_gtgd(m, bv):
             return m.group(0)
         p = (F / bv - 1) * 100
         if abs(p) <= 1:
@@ -776,17 +900,20 @@ def enforce_gtgd_baseline_pct(text: str, ctx: dict) -> str:
     return out
 
 
+@_skip_pinned_news
 def enforce_compare_direction(text: str, ctx: dict | None = None) -> str:
     """A comparison word must match the sign / magnitude of its percentage.
 
     Form A (close 12/06: "GTGD … thấp hơn TB5 phiên (+43%)") — 'thấp hơn' with a
     POSITIVE % is a clash; flip the word to match the sign. Consistent pairs are
-    left. The % must sit within ~30 chars of the word (same clause).
+    left. The % must sit within ~30 chars of the word (same clause). An UNSIGNED %
+    ("thấp hơn MA20 (0.8%)") says nothing about direction → left alone.
 
     Form B (morning 12/06: "8,397 tỷ … thấp hơn 11% TB sáng (7,549.1 tỷ)") — a
     bare % with the BASELINE VALUE in parens. The % carries no sign, so compare
-    the line's subject tỷ value to the parenthetical baseline: 8,397 > 7,549 →
-    'cao hơn', not 'thấp hơn'. Idempotent; no-op when clean.
+    the subject tỷ value (the last one before the word that is not itself a
+    baseline) to the parenthetical baseline: 8,397 > 7,549 → 'cao hơn', not
+    'thấp hơn'. Idempotent; no-op when clean.
 
     Form C (close 30/06: "GTGD … cao hơn -41% so với phiên trước và 37% so với
     TB20") — an INLINE signed % (no parens) after the word. Only acts when the %
@@ -800,7 +927,7 @@ def enforce_compare_direction(text: str, ctx: dict | None = None) -> str:
 
     def _fix(m: "_re.Match") -> str:
         word, mid, paren, sign = m.group(1), m.group(2), m.group(3), m.group(4)
-        positive = sign != "-"
+        positive = sign == "+"
         is_low = word.lower().startswith("thấp")
         if positive and is_low:
             return f"cao hơn{mid}{paren}"
@@ -809,7 +936,7 @@ def enforce_compare_direction(text: str, ctx: dict | None = None) -> str:
         return m.group(0)
 
     out = _re.sub(
-        r"(thấp hơn|cao hơn)([^.()]{0,30}?)(\(\s*([+-]?)\d[\d.,]*%\s*\))",
+        r"(thấp hơn|cao hơn)([^.()]{0,30}?)(\(\s*([+-])\d[\d.,]*%\s*\))",
         _fix, text)
 
     # Form C: inline "<word> <sign><n>% so với …" with an EXPLICIT sign — for both
@@ -834,33 +961,32 @@ def enforce_compare_direction(text: str, ctx: dict | None = None) -> str:
         r"\b(thấp hơn|cao hơn|tăng|giảm)(\s+)([+-])(\d[\d.,]*\s*%\s*(?:so với|so)\b)",
         _fixC, out)
 
-    # Form B: compare the line's subject value to a parenthetical baseline value.
-    lines = out.splitlines()
-    for i, ln in enumerate(lines):
-        sm = _re.search(r"(\d[\d.,]*)\s*tỷ", ln)
-        subj = _parse_vn_number(sm.group(1)) if sm else None
-        if subj is None:
-            continue
-
-        def _fixB(m: "_re.Match", _subj=subj) -> str:
-            word, mid, base_s, unit = m.group(1), m.group(2), m.group(3), m.group(4)
-            base = _parse_vn_number(base_s)
-            if base is None:
-                return m.group(0)
-            is_low = word.lower().startswith("thấp")
-            if _subj > base and is_low:
-                return f"cao hơn{mid}{base_s}{unit}"
-            if _subj < base and not is_low:
-                return f"thấp hơn{mid}{base_s}{unit}"
+    # Form B: compare the subject value to a parenthetical baseline value.
+    def _fixB(m: "_re.Match") -> str:
+        word, pct, mid = m.group(1), _parse_vn_number(m.group(3)), m.group(2)
+        base = _parse_vn_number(m.group(4))
+        # Bỏ các vế baseline đứng trước ("… 60% phiên sáng trước (5,233.3 tỷ) nhưng …")
+        before = _re.sub(r"\b(?:hơn|so|TB|trung bình|phiên (?:sáng )?trước)\b[^(),;]*\([^)]*\)",
+                         " ", _line_before(m))
+        vals = [v for x in _re.findall(r"(\d[\d.,]*)\s*tỷ", before)
+                if (v := _parse_vn_number(x)) is not None]
+        if not base or not vals:
             return m.group(0)
+        is_low = word.lower().startswith("thấp")
+        # Đã khớp với một số nào đó trên dòng ("GTGD 16,000 tỷ, trong đó khối ngoại 380 tỷ, cao hơn …")
+        want = -pct if is_low else pct
+        if any(abs((v / base - 1) * 100 - want) <= 1 for v in vals):
+            return m.group(0)
+        if vals[-1] == base or (vals[-1] < base) == is_low:
+            return m.group(0)
+        return ("cao hơn" if is_low else "thấp hơn") + mid + m.group(4) + m.group(5)
 
-        # word may drop "hơn" ("thấp 11%" — observed 23:56); require a % right
-        # after the word so a standalone adjective ("thanh khoản cao, X (Y tỷ)")
-        # is never matched. Always re-emit the full "thấp hơn"/"cao hơn".
-        lines[i] = _re.sub(
-            r"(thấp|cao)(?:\s+hơn)?(\s*\d[\d.,]*\s*%[^()]{0,40}?\()(\d[\d.,]*)(\s*tỷ)",
-            _fixB, ln)
-    return "\n".join(lines)
+    # word may drop "hơn" ("thấp 11%" — observed 23:56); require a % right
+    # after the word so a standalone adjective ("thanh khoản cao, X (Y tỷ)")
+    # is never matched. Always re-emit the full "thấp hơn"/"cao hơn".
+    return _re.sub(
+        r"(thấp|cao)(?:\s+hơn)?(\s*(\d[\d.,]*)\s*%[^()\n]{0,40}?\()(\d[\d.,]*)(\s*tỷ)",
+        _fixB, out)
 
 
 def enforce_breadth_label(text: str, ctx: dict) -> str:
@@ -1035,6 +1161,16 @@ def enforce_sentiment_consistency(text: str, ctx: dict) -> str:
 _MA200_CALL_IT_WEAK: float = 30.0
 
 
+# Chữ định tính sau "độ rộng". "mạnh/tốt" đứng sau động từ ("cải thiện mạnh", "thu hẹp mạnh") là
+# trạng từ, không phải lời khen độ rộng.
+_BREADTH_WORD_RE = _re.compile(
+    r"\b(?:(?P<pos>tích cực|khả quan|lành mạnh)|(?P<adv>tốt|mạnh)|(?P<neg>tiêu cực|xấu|yếu)"
+    r"|(?P<stop>trái chiều|phân hóa|hẹp|kém)|(?P<verb>giảm|cải thiện|phục hồi|hồi phục|mở rộng))\b",
+    _re.IGNORECASE)
+_BREADTH_NOT_RE = _re.compile(r"\b(?:không|chưa|chẳng|kém|thiếu|bớt)(?:\s+\w+){0,2}\s*$", _re.IGNORECASE)
+
+
+@_skip_pinned_news
 def enforce_breadth_quality(text: str, ctx: dict) -> str:
     """Soften a positive breadth claim that contradicts a structurally weak tape.
 
@@ -1071,12 +1207,21 @@ def enforce_breadth_quality(text: str, ctx: dict) -> str:
 
     def _fix(m: "_re.Match") -> str:
         clause = m.group(0)
-        words = ("tích cực", "khả quan", "lành mạnh", "tốt", "mạnh")
-        if _neg_wrong:
-            words = words + ("tiêu cực", "xấu", "yếu")
-        for w in words:
-            if w in clause.lower():
-                return _re.sub(w, "trái chiều", clause, count=1, flags=_re.IGNORECASE)
+        # Dừng ở chủ thể khác: "độ rộng …, khối ngoại bán ròng mạnh" — "mạnh" là của khối ngoại
+        # ("chỉ 26% mã trên MA200" thì vẫn đang nói độ rộng)
+        end = next((x.start() for x in _SUBJECT_RE.finditer(clause)
+                    if x.lastgroup != "idx"
+                    and x.group(0).lower() not in ("mã", "cổ phiếu", "độ rộng")), len(clause))
+        verb = False
+        for w in _BREADTH_WORD_RE.finditer(clause, 0, end):
+            if w["verb"]:
+                verb = True
+            elif _BREADTH_NOT_RE.search(clause[:w.start()]) or (w["adv"] and verb):
+                continue                          # "không còn yếu", "cải thiện mạnh"
+            elif w["pos"] or w["adv"] or (w["neg"] and _neg_wrong):
+                return clause[:w.start()] + "trái chiều" + clause[w.end():]
+            else:
+                return clause                     # đã nói yếu / thu hẹp / trái chiều
         return clause
 
     return _re.sub(r"[ĐđDd]ộ rộng[^\n.]{0,70}", _fix, text)
@@ -1092,6 +1237,43 @@ _ADVERB = (r"(?:\s+(?:mạnh mẽ|mạnh|nhẹ|vọt|nhanh|sâu|đáng kể|ấn
            r"khá|tốt|đột biến|kịch trần))?")
 
 
+# % của VNINDEX nhưng KHÔNG phải đổi 1 phiên: khung tuần/tháng/năm, "N phiên", so với mốc khác.
+_COUNT = r"(?:\d+|vài|hai|ba|bốn|năm|sáu|bảy|tám|chín|mười)"
+# "5 phiên", "sau 2 tuần" chỉ là khung của % khi ĐỨNG TRỌN; kèm chữ khác ("sau 5 phiên điều chỉnh")
+# là bối cảnh của một % trong ngày.
+_SPAN_END = r"(?=\s*(?:[.,;:)]|$)|\s+(?:qua|gần|này|giao dịch|và|nhưng)\b)"
+_PERIOD = (r"(?:YTD\b|(?:" + _COUNT + r"\s+)?(?:tuần|tháng|quý|năm)\b|"
+           + _COUNT + r"\s+phiên\b" + _SPAN_END + ")")
+_AFTER_SPAN = r"sau\s+" + _COUNT + r"\s+(?:phiên|tuần|tháng|quý|năm)\b" + _SPAN_END
+_PERIOD_AFTER_RE = _re.compile(
+    r"\s*\(?\s*(?:so với(?![^,.;\n]{0,25}(?:(?:phiên(?: cuối tuần)?|hôm)\s+(?:trước|qua)|tham chiếu))"
+    r"|(?:kể |tính )?từ\s+(?:đầu|đáy|đỉnh)|" + _AFTER_SPAN + r"|(?:trong|qua|cả|tính|lũy kế|theo)?"
+    r"(?:\s*(?:vòng|suốt|cả|hơn|gần|đầu))?\s*" + _PERIOD + ")", _re.IGNORECASE)
+_PERIOD_BEFORE_RE = _re.compile(
+    r"\btừ đầu\s+(?:tuần|tháng|quý|năm)|\b(?:trong|cả|qua|lũy kế|chốt|cửa)\s+" + _PERIOD
+    + r"|\b" + _AFTER_SPAN + r"|\b(?:tuần|tháng|quý|năm|" + _COUNT
+    + r"\s+phiên)\s+(?:này|nay|qua|gần)\b|\bYTD\b", _re.IGNORECASE)
+_THIS_SESSION_RE = _re.compile(
+    r"\bhôm nay\b|\bphiên (?:nay|này|hôm nay|(?:thứ|đầu|cuối)(?:\s+\w+)?\s+tuần này)\b"
+    r"|\b(?:đóng cửa|chốt phiên|kết phiên)\b(?!\s+tuần)",
+    _re.IGNORECASE)
+_HYPOTHETICAL_RE = _re.compile(r"\b(?:nếu|có thể|có lúc|có thời điểm)\b", _re.IGNORECASE)
+
+
+def _not_day_change(before: str, after: str) -> bool:
+    """% quanh vị trí này là của khung khác (tuần/tháng/năm/N phiên), giả định hoặc giữa phiên."""
+    if _THIS_SESSION_RE.match(_re.sub(r"^\s*(?:(?:trong|ở|tại)\s+)?", "", after)):
+        return False
+    if _PERIOD_AFTER_RE.match(after):
+        return True
+    sent = _re.split(r"[.!?;]\s", before)[-1]
+    if _HYPOTHETICAL_RE.search(sent):
+        return True
+    last = max((m.end() for m in _PERIOD_BEFORE_RE.finditer(sent)), default=-1)
+    return last > max((m.end() for m in _THIS_SESSION_RE.finditer(sent)), default=-1)
+
+
+@_skip_pinned_news
 def enforce_vnindex_change(text: str, ctx: dict) -> str:
     """Pin the VNINDEX day-over-day % change to the real value (day_change_pct).
 
@@ -1116,6 +1298,9 @@ def enforce_vnindex_change(text: str, ctx: dict) -> str:
     def _fix(m: "_re.Match") -> str:
         before = text[max(0, m.start() - 45):m.start()].lower()
         if any(k in before for k in _SUBJ_SKIP):
+            return m.group(0)
+        # "HPG tăng 3.2% so với phiên trước" là % của HPG; không nêu ai ⇒ hiểu là chỉ số
+        if _number_owner(_line_before(m)) not in ("idx", None):
             return m.group(0)
         return repl + m.group(1)
 
@@ -1147,12 +1332,22 @@ def enforce_vnindex_change(text: str, ctx: dict) -> str:
             return m.group(0)
         if not any(k in before for k in _SUBJ_IDX):
             return m.group(0)
+        line = _line_before(m)
+        if _number_owner(line) not in ("idx", None) or _not_day_change(line, out[m.end():m.end() + 60]):
+            return m.group(0)
         return repl2
 
     return _re.sub(r"(?:tăng|giảm)" + _ADVERB + r"\s*[+-]?\d[\d.,]*\s*%",
                    _fix2, out, flags=_re.IGNORECASE)
 
 
+# "3 phiên tăng", "chuỗi phiên tăng", "các phiên giảm" là ĐẾM phiên, không phải nhãn phiên nay.
+_SESSION_COUNT_RE = _re.compile(
+    r"(?:(?<![\d.,])\d{1,2}|\b(?:chuỗi|nhiều|mấy|các|những|số|vài|hai|ba|bốn|năm|sáu|bảy|tám|chín|"
+    r"mười))\s*$", _re.IGNORECASE)
+
+
+@_skip_pinned_news
 def enforce_session_direction(text: str, ctx: dict) -> str:
     """Nhãn ĐỊNH TÍNH "phiên tăng/giảm (điểm)" phải khớp DẤU day_change_pct.
 
@@ -1177,9 +1372,13 @@ def enforce_session_direction(text: str, ctx: dict) -> str:
         def _fix(m: "_re.Match") -> str:
             before = ln[max(0, m.start() - 12):m.start()].lower()
             after = ln[m.end():m.end() + 22].lower()
+            sent = max(ln.rfind(". ", 0, m.start()), 0)
             # "sau phiên tăng…", "… trước đó/hôm qua", "nếu/kỳ vọng …",
             # "… ngày mai/tiếp theo" → phiên KHÁC, không đụng
-            if _re.search(r"(?:sau|nếu|kỳ vọng|chờ)\s*$", before):
+            if (_re.search(r"(?:sau|nếu|kỳ vọng|chờ)\s*$", before)
+                    or _SESSION_COUNT_RE.search(before)
+                    # "HPG đóng cửa …, phiên tăng": xét chủ của MỐC, không phải chủ thể gần "phiên"
+                    or _number_owner(ln[:max(0, low.find("đóng cửa", sent, m.start()))]) == "other"):
                 return m.group(0)
             if _re.search(r"^\s*\S*\s*(?:trước|hôm qua|ngày mai|tiếp theo|kế tiếp)",
                           after):
