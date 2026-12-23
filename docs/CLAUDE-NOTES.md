@@ -7011,6 +7011,52 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🔍 U89. RÀ TOÀN APP — 5 người soát, sửa lỗi có tái hiện (23/12)
+
+Mỗi mục dưới đây có script tái hiện rồi mới sửa; test đi kèm nằm cạnh module.
+
+**Brief — guard số ghi đè số ĐÚNG của chủ thể khác.** "HPG tăng 3.2%" từng thành "giảm 0.70%" (số VNINDEX). Nay
+`_number_owner` (`_guards_numbers`) tìm chủ thể gần nhất theo mệnh đề → câu → dòng; chỉ sửa khi chủ thể là chỉ số/GTGD.
+Dòng tin do code in được che khỏi guard số. Đánh đổi: câu mơ hồ thì để yên.
+
+**Backtest coi MỌI lệnh là khớp.** Chuỗi ngẫu nhiên với entry = close×0,97 từng ĐẠT kiểm định (+2,6%/lệnh); nay −0,54%,
+trượt. Luật chung cho backtest và lệnh thật: `walk_limit_order` — lệnh giới hạn sống từ bar kế tiếp, không về entry ⇒
+`no_fill` (không P&L, không vào win rate/decay), mở cửa dưới SL ⇒ thoát ở open. Đổi luật thì TĂNG `FILL_RULE`; kiểm định
+cũ hiện nhãn "chấm theo luật cũ", không tự hạ. Lệnh đã đóng KHÔNG chấm lại.
+Lệnh tạo TRƯỚC 09:00 thì phiên cùng ngày là bar kế (`vnstock_train._signal_day`); tạo trong phiên thì bỏ bar hôm đó.
+Quét phát lệnh: chỉ mã có bar phiên mới nhất trong kho, xếp theo confidence (trước là theo thứ tự bảng chữ cái).
+Decay kiểm MỌI tầng. Prompt phân tích mã in đúng đồng (trước: 26.650đ thành "27 VND").
+CHƯA đổi, chờ user: quét lại hằng ngày thay thế lệnh đang mở cùng mã ⇒ lệnh có tín hiệu kéo dài không bao giờ được chấm.
+
+**Độ rộng đếm cả mã ngừng giao dịch.** A/D · RSI · đỉnh/đáy nay chỉ tính mã CÓ BAR ở `breadth.session_date` (phiên mới
+nhất có ≥ 50% trung vị số mã; `session_n` = mẫu số). Bảng ngành: mã trễ quá `stale_limit()` không góp giá/KL ("Số mã" =
+mã còn góp), NN ròng + vốn hoá vẫn cộng. Horizons dưới sàn phủ 50% ⇒ A/D None. `market_data_freshness` coi overview là
+cũ khi `breadth.session_date` < phiên brief. Lịch sử horizons cũ giữ cách đếm cũ (`--replay-check` có thể báo lệch).
+
+**File khoá/hỏng bị coi là RỖNG rồi ghi đè.** fundamentals 300→3 dòng, đa tài sản 250→1, macro mất PMI nhập tay. Mọi
+đường ĐỌC-RỒI-GHI dùng `vnstock_rollup.read_existing` (thử 5 lần ~1,5s ⇒ `StoreUnreadable`, KHÔNG ghi). Fundamentals
+thoát mã 4. Đường chỉ để hiển thị vẫn trả rỗng.
+Phái sinh NN: mốc lấy lại RIÊNG từng hợp đồng (trước: hợp đồng lỗi một tối thì hở vĩnh viễn). Đường cong dầu thiếu tháng
+gần ⇒ lùi về ngày cuối có nó và nói rõ ngày. Health không báo oan quanh Tết (phiên suy từ chính kho).
+
+**Claude CLI + tin giờ.** Chỉ lỗi ĐĂNG NHẬP mới coi CLI là chết. Chấm hỏng cả lô ⇒ tin không bị đánh dấu "đã thấy". Hai
+tiêu đề trái nghĩa ("tăng"/"giảm") không còn bị gộp. Telegram gửi lại đúng phần lỗi, không gửi trùng phần đã đi.
+Claude SỐNG mà trả rác/quá giờ 2 lượt liền thì bỏ lô (`_bad_answer`): một tin độc không khoá tin giờ cả ngày.
+Lỗi mạng của `requests` chứa token bot ⇒ `vnstock_telegram._hide_token` che trước khi ném.
+Còn lại: tin KHÔNG có ngày gửi lại sau 7 ngày (sổ seen giữ 7 ngày).
+
+**Test hẹn giờ nổ.** Test dựng "N phiên tính ngược từ hôm nay" rồi đọc theo thư mục năm sẽ đỏ đầu tháng 1 (3 test, bắt
+được bằng đồng hồ giả 04/01/2027) — mà test đỏ = mất brief. Dựng dữ liệu theo hôm nay thì giữ ≤ 250 phiên, và lấy
+thư mục năm bằng `max(...)`, đừng `next(glob)`.
+
+**Vận hành — hỏng mà không ai hay.** `vnstock_ops_alerts`: báo pipeline dừng, laptop canh dữ liệu/brief đêm qua, doctor
+chỉ báo phần ĐỔI, thử Claude lúc 18:00. Công tắc: `docs/VAN-HANH.md`. `run.py validate` gặp một file hỏng thì bỏ qua +
+kê tên (exit 1), không nổ; brief Claude nổ ở hậu kỳ thì rơi về ladder thay vì mất brief.
+
+**Giao diện.** Mã < 15 phiên làm sập trang Phân tích; giá đứng im ra SELL (nay NEUTRAL); cột Composite sắp sai dòng;
+bấm nút ở Danh mục làm mất bảng; nút khung nến là `segmented_control` (giữ khung khi rời trang); điện thoại thu gọn
+sidebar. Chưa sửa: quote cũ trong `_live/` vẫn thắng kho ở trang Dòng tiền khi Live đã tắt.
+
 # 📑 U88. VỊ THẾ PHÁI SINH KHỐI NGOẠI (HĐTL VN30) — BRIEF + DASHBOARD (15/10)
 
 **Vết:** 15/10 user hỏi lũy kế short ròng HĐTL các kỳ hạn của khối ngoại, rồi tổng hợp 2 năm (phiên cloud gọi
@@ -7963,6 +8009,7 @@ chiều.
   (`_hash` date|title của news_feeds, giữ 7 ngày). Sổ ghi cả điểm + đã gửi ⇒ tin
   dư (quá MAX_SEND) đi lượt sau KHÔNG chấm lại; tin Claude bỏ sót ghi
   `score=None` — thấy rồi, không chấm lại mãi.
+  *(Sửa 23/12: engine hỏng CẢ LÔ thì KHÔNG ghi sổ, trạng thái có `unscored`, lượt sau lấy lại cửa sổ đó một lần.)*
 - Chấm: `SCORE_SYSTEM` thang 1–5 (5 sốc hệ thống … 1 phi kinh tế) + nhãn + tác
   động ≤22 từ cùng quy tắc chiều của `_ANALYZE_SYSTEM`; MỘT call
   `vcc.complete(json_schema=SCORE_SCHEMA, tag="news-alert")`, engine
@@ -8343,6 +8390,7 @@ kế hoạch. Ba lỗi chặn và cách vá:
    `vcc._DEAD_REASON`: không exe / OSError / timeout / rc≠0 ⇒ mọi lượt sau
    trong cùng tiến trình trả lỗi NGAY (+1 dòng log, sổ vẫn ghi); lỗi API
    (`is_error`, quá tải) KHÔNG memo. `reset_dead_memo()` cho test/--check.
+   *(Sửa 23/12: rc≠0 kèm JSON `is_error` cũng KHÔNG memo; chỉ lỗi ĐĂNG NHẬP — `_AUTH_ERR_RE` — mới memo.)*
 3. **Không trần số lô sentiment**: cache `sentiment_cache.db` mất (máy mới,
    Dropbox tắt) ⇒ ~2.600 tin = 52 lô. Nay `_CLI_MAX_CHUNKS=6` (300 tin/lượt),
    phần dư **để đêm sau** (không cache, KHÔNG đẩy sang ladder từng tin — đó là

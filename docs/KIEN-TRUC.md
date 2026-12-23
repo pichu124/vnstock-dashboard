@@ -126,6 +126,10 @@
   `VNSTOCK_SOURCE` (hoặc nguồn dự phòng trả bar) có thể lệch cơ sở với kho cũ ⇒ mã
   vào sổ cách ly hàng loạt: đối chiếu trước bằng `probe_price_basis`. Triage in `0d` (kho có bar hôm nay) KHÔNG có nghĩa kho sạch
   (14/09: BMI/DVN/DVP/ELC `0d` mà rebase vẫn thấy vách 06–09/09).
+- `vnstock_ops_alerts` — 4 tin Telegram báo vận hành hỏng (23/12): `notify_stop` + `claude_preflight` +
+  `run_doctor_diff` gọi từ `cmd_all`, `run_watchdog` từ `cmd_news_alert` (💻). Không hàm nào đổi mã thoát
+  của bước gọi nó; import cấp module chỉ thư viện chuẩn vì updater/rollup gọi `exit_2_on_crash()`
+  trước khi nạp pandas. Hành vi + công tắc: `docs/VAN-HANH.md`.
 - `vnstock_basis_heal` — bước con `basis-heal` CUỐI `run.py sync` (08/12): sổ cách ly
   có mã ⇒ chạy `rebase_ticker_history.py --whole-series --apply --ticker …` (công cụ
   tự từ chối ca không an toàn, sao lưu, tự kiểm, chỉ xoá khỏi sổ khi sạch) ⇒ mã rời sổ

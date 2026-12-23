@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 08/12/2026 — **mục đầu "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 23/12/2026 — **mục đầu "🔍 23/12": rà toàn app, chờ merge (🖥️ R1, 💻 R2).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -25,6 +25,30 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 ---
 
 # 🔴 CÒN PHẢI LÀM
+
+## 🔍 23/12: rà toàn app, sửa lỗi (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+
+Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn SẼ THẤY khác:
+
+- **Khuyến nghị có thể biến mất vài đêm.** Backtest cũ coi lệnh nào cũng khớp nên đẹp hơn thật; chấm lại theo luật
+  mới, chiến lược đang "ĐẠT" có thể trượt. Đó là kết quả đúng, không phải lỗi.
+- **Số tăng/giảm, đỉnh/đáy 52 tuần sẽ nhỏ hơn trước**: mã ngừng giao dịch không còn được đếm vào phiên hôm nay.
+- **Telegram có thêm 4 loại tin vận hành**: pipeline dừng · thiếu dữ liệu/brief đêm qua (💻 soi) · doctor có mục mới
+  hỏng (tin đầu tiên là bản tổng kết) · Claude lỗi lúc 18:00. Tắt từng loại: `docs/VAN-HANH.md`, "Công tắc env".
+
+⏰ **R1 phải xong TRƯỚC 01/01/2027.** Một test cũ trên `main` (`test_market_analyzer`, lưới conflicted copy) tự đỏ từ
+01/01 tới khoảng đầu tháng 4, và pipeline dừng khi test đỏ ⇒ tối nào cũng mất brief. Nhánh này đã sửa.
+
+| # | Việc | Máy | Khi nào | Lệnh |
+|---|---|---|---|---|
+| R1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | TRƯỚC 01/01/2027, ngoài giờ pipeline | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` (đỏ = dừng, dán lỗi) |
+| R2 | Merge nhánh (cần cho đèn canh + tin giờ) | 💻 LAPTOP | lúc nào cũng được | hai lệnh `git` như R1 |
+| R3 | Soi đêm đầu | 🖥️ DESKTOP | sáng hôm sau R1 | `Select-String -Path run_daily.log -Pattern 'ops-alert','hard failure','no_fill','không khớp' -Encoding UTF8 \| Select-Object -Last 15` |
+| R4 | Muốn chấm lại chiến lược ngay, không chờ đêm | 🖥️ DESKTOP | ngoài giờ pipeline | `python vnstock_train.py --strategy-only --tier both` |
+
+**Chờ bạn quyết:** mỗi tối quét lại, mã nào còn tín hiệu mua thì lệnh cũ bị thay bằng lệnh mới, nên lệnh có tín hiệu kéo
+dài không bao giờ được chấm lãi/lỗ. Đề xuất: giữ lệnh cũ tới khi có kết quả, không phát lại cùng mã. Đổi thì số khuyến
+nghị mới mỗi tối ít đi.
 
 ## 🩹 07–08/12: sổ cách ly dồn 43 mã + bước tự chữa mới (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
 
