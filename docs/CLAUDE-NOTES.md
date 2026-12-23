@@ -7026,7 +7026,8 @@ cũ hiện nhãn "chấm theo luật cũ", không tự hạ. Lệnh đã đóng 
 Lệnh tạo TRƯỚC 09:00 thì phiên cùng ngày là bar kế (`vnstock_train._signal_day`); tạo trong phiên thì bỏ bar hôm đó.
 Quét phát lệnh: chỉ mã có bar phiên mới nhất trong kho, xếp theo confidence (trước là theo thứ tự bảng chữ cái).
 Decay kiểm MỌI tầng. Prompt phân tích mã in đúng đồng (trước: 26.650đ thành "27 VND").
-CHƯA đổi, chờ user: quét lại hằng ngày thay thế lệnh đang mở cùng mã ⇒ lệnh có tín hiệu kéo dài không bao giờ được chấm.
+User CHỐT GIỮ (23/12), đừng đề xuất lại: quét lại hằng ngày thay thế lệnh đang mở cùng mã ⇒ lệnh có tín hiệu kéo dài
+không bao giờ được chấm.
 
 **Độ rộng đếm cả mã ngừng giao dịch.** A/D · RSI · đỉnh/đáy nay chỉ tính mã CÓ BAR ở `breadth.session_date` (phiên mới
 nhất có ≥ 50% trung vị số mã; `session_n` = mẫu số). Bảng ngành: mã trễ quá `stale_limit()` không góp giá/KL ("Số mã" =

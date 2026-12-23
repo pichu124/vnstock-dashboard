@@ -46,9 +46,8 @@ Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn
 | R3 | Soi đêm đầu | 🖥️ DESKTOP | sáng hôm sau R1 | `Select-String -Path run_daily.log -Pattern 'ops-alert','hard failure','no_fill','không khớp' -Encoding UTF8 \| Select-Object -Last 15` |
 | R4 | Muốn chấm lại chiến lược ngay, không chờ đêm | 🖥️ DESKTOP | ngoài giờ pipeline | `python vnstock_train.py --strategy-only --tier both` |
 
-**Chờ bạn quyết:** mỗi tối quét lại, mã nào còn tín hiệu mua thì lệnh cũ bị thay bằng lệnh mới, nên lệnh có tín hiệu kéo
-dài không bao giờ được chấm lãi/lỗ. Đề xuất: giữ lệnh cũ tới khi có kết quả, không phát lại cùng mã. Đổi thì số khuyến
-nghị mới mỗi tối ít đi.
+**ĐÃ CHỐT 23/12 — để như hiện tại:** mỗi tối quét lại, mã nào còn tín hiệu mua thì lệnh cũ bị thay bằng lệnh mới. Hệ quả
+đã biết: lệnh có tín hiệu kéo dài không được chấm lãi/lỗ, nên win rate chỉ phản ánh các lệnh còn lại.
 
 ## 🩹 07–08/12: sổ cách ly dồn 43 mã + bước tự chữa mới (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
 
