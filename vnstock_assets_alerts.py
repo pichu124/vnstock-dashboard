@@ -99,9 +99,8 @@ def compose(items: "list[dict]", now: datetime) -> str:
 def _default_send(text: str) -> bool:
     """Kênh tin (TELEGRAM_NEWS_*, thiếu thì bot/chat mặc định); `send_message` gửi HTML (tự thử lại
     bằng chữ trơn khi 400) và NÉM lỗi khi thiếu token/chat hay Telegram từ chối."""
-    import html
     import vnstock_telegram as tg
-    resp = tg.send_message(html.escape(text, quote=False), channel="news")
+    resp = tg.send_message(text, channel="news")
     return bool((resp or {}).get("ok", True))
 
 

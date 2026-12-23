@@ -988,13 +988,9 @@ def _norm_t(title: str) -> str:
 
 
 def _titles_match(t: str, s: str) -> bool:
-    """Hai tiêu đề ĐÃ chuẩn hoá (`_norm_t`) là một bài — cùng thước
-    `deduplicate_news`: y hệt, hoặc dài xêm xêm và giống ≥ SENT_DUP_RATIO."""
-    from difflib import SequenceMatcher
-    if not t or not s:
-        return False
-    return t == s or (abs(len(t) - len(s)) <= 0.3 * max(len(t), len(s))
-                      and SequenceMatcher(None, t, s).ratio() >= SENT_DUP_RATIO)
+    """Hai tiêu đề ĐÃ chuẩn hoá (`_norm_t`) là một bài — cùng thước `deduplicate_news`."""
+    from vnstock_news import same_story_title
+    return same_story_title(t, s, SENT_DUP_RATIO)
 
 
 def _norm_link(url) -> str:
@@ -1093,9 +1089,18 @@ def score_items_cli(todo: list, sent_titles: "list | tuple" = ()) -> "tuple[dict
     if not isinstance(data, dict):
         data = lenient_json(text)
     if data is None:
-        return {}, f"CLI trả chữ không phải JSON: {_one_line(text)[:160]}"
+        return {}, f"{_NOT_JSON}: {_one_line(text)[:160]}"
     got = parse_scores(data, len(todo))
-    return got, (None if got else "JSON không có kết quả hợp lệ")
+    return got, (None if got else _EMPTY_JSON)
+
+
+_NOT_JSON, _EMPTY_JSON = "CLI trả chữ không phải JSON", "JSON không có kết quả hợp lệ"
+_CLI_TIMEOUT_RE = re.compile(r"claude CLI quá \d+s")       # chữ của `vnstock_claude_cli.complete`
+
+
+def _bad_answer(err: "str | None") -> bool:
+    """Claude trả lời được nhưng hỏng vì NỘI DUNG lô (khác hết đăng nhập / 529 / mất mạng)."""
+    return bool(err) and (err.startswith((_NOT_JSON, _EMPTY_JSON)) or bool(_CLI_TIMEOUT_RE.match(err)))
 
 
 # Điểm từ khoá cho đường ladder (ladder chỉ trả nhãn + tác động, không có mức độ).
@@ -1870,8 +1875,20 @@ def run(*, now: Optional[datetime] = None, dry_run: bool = False, force: bool = 
     else:
         print(f"[{TAG}] không có tin mới trong {window_h}h — không gọi LLM")
 
-    for i, it in enumerate(todo):
-        seen["items"][item_hash(it)] = _record(it, scored.get(i), now)
+    # Hỏng CẢ LÔ (Claude lỗi + ladder rỗng) ⇒ chưa ai chấm: KHÔNG ghi sổ, lượt sau chấm lại
+    # (vẫn trần lô + cửa sổ ≤ MAX_CATCHUP_H). Tin LẺ model đang sống bỏ qua thì vẫn ghi
+    # score=None — thấy rồi, không chấm lại mãi.
+    # Claude SỐNG mà trả rác/quá giờ thì có thể vì chính một tin trong lô: chỉ giữ lại MỘT lượt,
+    # không thì lượt nào cũng gặp lại tin đó và tin giờ câm tới hết cửa sổ (~25h).
+    unscored = len(todo) if not scored else 0
+    if unscored and prev.get("unscored") and _bad_answer(claude_err):
+        print(f"[{TAG}] ⚠ hỏng cả lô 2 lượt liền ({claude_err}) — bỏ {unscored} tin, không chấm lại")
+        unscored = 0
+    if unscored:
+        print(f"[{TAG}] ⚠ hỏng cả lô — giữ {unscored} tin chưa chấm cho lượt sau")
+    else:
+        for i, it in enumerate(todo):
+            seen["items"][item_hash(it)] = _record(it, scored.get(i), now)
 
     # Tin dư được chờ tối đa max(cửa sổ lượt này, 6h): lượt bắt bù vẫn gửi tin 20h tuổi
     # lần đầu thấy, nhưng phần dư của nó không rỉ ra suốt các giờ sau.
@@ -1957,6 +1974,12 @@ def run(*, now: Optional[datetime] = None, dry_run: bool = False, force: bool = 
     # mọi nguồn rỗng không được "nuốt" khoảng giờ đó).
     covered = now.isoformat(timespec="seconds") if fetched > 0 else \
         (prev.get("covered_until") or prev.get("ran_at"))
+    if unscored:
+        # Lượt hỏng đầu: lùi mốc về đầu cửa sổ lượt này (`effective_window_h` cộng lại
+        # biên 1h) để lượt sau phủ đúng các tin vừa giữ. Hỏng tiếp thì giữ nguyên mốc đó —
+        # lùi thêm mỗi lượt là cửa sổ phình theo phần làm tròn giờ.
+        covered = (prev.get("unscored") and prev.get("covered_until")) or (
+            now - timedelta(hours=window_h - CATCHUP_MARGIN_H)).isoformat(timespec="seconds")
     status = {
         "ran_at": now.isoformat(timespec="seconds"),
         "covered_until": covered,
@@ -1969,6 +1992,7 @@ def run(*, now: Optional[datetime] = None, dry_run: bool = False, force: bool = 
         "in_window": len(fresh),
         "new": len(new),
         "scored": len(scored),
+        "unscored": unscored,
         "picked": len(picked),
         "sent": sent,
         "message_id": message_id,

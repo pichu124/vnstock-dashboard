@@ -364,6 +364,7 @@ def _records_from_df(df, ticker: str, source: str) -> list[dict]:
 # ── Deduplication ──────────────────────────────────────────────────────────
 
 import re as _re_dedup
+from collections import Counter
 from difflib import SequenceMatcher as _SM
 
 
@@ -386,6 +387,57 @@ def _norm_title(title: str) -> str:
     return " ".join(t.split())
 
 
+# Cặp chữ TRÁI NGHĨA hay gặp trong tiêu đề (đã chuẩn hoá): khác nhau đúng một chữ loại
+# này thì tỉ lệ ký tự vẫn ≥ 0,85 nhưng là hai tin ngược nhau (hút ròng / bơm ròng).
+_OPPOSITES = tuple((frozenset(a.split()), frozenset(b.split())) for a, b in (
+    ("tăng nâng lên vượt "
+     "up rise rises rose rising raise raises raised raising hike hikes hiked hiking "
+     "gain gains gained gaining climb climbs climbed climbing jump jumps jumped jumping "
+     "surge surges surged surging soar soars soared soaring rally rallies rallied rallying "
+     "increase increases increased increasing higher high upgrade upgrades upgraded above",
+     "giảm hạ xuống rơi lao sụt mất thủng "
+     "down fall falls fell falling drop drops dropped dropping cut cuts cutting "
+     "slip slips slipped slipping slide slides slid sliding sink sinks sank sinking "
+     "plunge plunges plunged plunging tumble tumbles tumbled tumbling "
+     "decline declines declined declining decrease decreases decreased decreasing "
+     "lose loses lost losing loss losses ease eases eased easing "
+     "lower lowers lowered lowering low downgrade downgrades downgraded below"),
+    ("mua buy buys bought buying buyer buyers", "bán sell sells sold selling seller sellers"),
+    ("bơm inject injects injected injecting",
+     "hút withdraw withdraws withdrew withdrawing drain drains drained draining"),
+    ("nới loosen loosens loosened loosening ease eases eased easing",
+     "thắt siết tighten tightens tightened tightening"),
+    ("cao", "thấp"), ("lãi profit profits", "lỗ loss losses"), ("xanh", "đỏ"),
+    ("xuất export exports", "nhập import imports"),
+    ("strong stronger strengthens beat beats", "weak weaker weakens miss misses"),
+))
+_DIRECTION_WORDS = frozenset().union(*(s for pair in _OPPOSITES for s in pair))
+
+
+def _opposite_titles(a: str, b: str) -> bool:
+    """Phần chữ KHÁC nhau giữa hai tiêu đề chứa một cặp trái nghĩa — hoặc cùng bộ chữ
+    chỉ hướng mà đổi chỗ ("vàng tăng, USD giảm" / "vàng giảm, USD tăng")."""
+    wa, wb = a.split(), b.split()
+    only_a, only_b = set(Counter(wa) - Counter(wb)), set(Counter(wb) - Counter(wa))
+    if any((only_a & x and only_b & y) or (only_a & y and only_b & x) for x, y in _OPPOSITES):
+        return True
+    da, db = ([w for w in ws if w in _DIRECTION_WORDS] for ws in (wa, wb))
+    return da != db and sorted(da) == sorted(db)
+
+
+def same_story_title(a: str, b: str, threshold: float = 0.85) -> bool:
+    """Hai tiêu đề ĐÃ chuẩn hoá (`_norm_title`) là một bài: y hệt, hoặc dài xêm xêm
+    (lệch ≤ 30%), giống ≥ `threshold` và không ngược nghĩa nhau. MỘT thước cho cả
+    `deduplicate_news` lẫn sổ đã gửi của `vnstock_news_alert`."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    return (abs(len(a) - len(b)) <= 0.3 * max(len(a), len(b))
+            and _SM(None, a, b).ratio() >= threshold
+            and not _opposite_titles(a, b))
+
+
 def deduplicate_news(
     news: list[dict],
     similarity_threshold: float = 0.85,
@@ -396,7 +448,7 @@ def deduplicate_news(
       1. Group items by _date_sort (only compare within same day for speed)
       2. Within each day, do O(n²) fuzzy match on normalized titles
       3. Keep the FIRST occurrence (input list is already sorted newest-first),
-         drop subsequent matches with ratio ≥ threshold
+         drop subsequent matches (`same_story_title`: ratio ≥ threshold, not opposites)
 
     Returns (deduped_list, n_removed).
     """
@@ -418,22 +470,7 @@ def deduplicate_news(
             if not title:
                 kept.append((title, it))
                 continue
-            is_dup = False
-            for kept_title, _ in kept:
-                if not kept_title:
-                    continue
-                # Quick exact-match short-circuit before expensive SequenceMatcher
-                if title == kept_title:
-                    is_dup = True
-                    break
-                # Length filter — titles must be within 30% length of each other
-                if abs(len(title) - len(kept_title)) > 0.3 * max(len(title), len(kept_title)):
-                    continue
-                ratio = _SM(None, title, kept_title).ratio()
-                if ratio >= similarity_threshold:
-                    is_dup = True
-                    break
-            if is_dup:
+            if any(same_story_title(title, k, similarity_threshold) for k, _ in kept):
                 removed += 1
             else:
                 kept.append((title, it))

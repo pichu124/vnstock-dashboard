@@ -23,6 +23,7 @@ from __future__ import annotations
 import html
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -209,6 +210,48 @@ def _chat_var(channel: "str | None") -> str:
     return "TELEGRAM_CHAT_ID"
 
 
+_TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+
+
+def _post_part(url: str, payload: dict, retry: bool):
+    """POST một phần tin. `retry` (từ phần 2): vấp mạng / 429 / 5xx ⇒ thử lại ĐÚNG phần
+    này một lần — ném ngay thì chỗ gọi gửi lại cả bài, người đọc nhận phần 1 hai lần.
+    Phần 1 hỏng thì chưa có gì tới nơi, để chỗ gọi lo như cũ."""
+    import requests
+    wait = 2
+    try:
+        resp = requests.post(url, json=payload, timeout=15)
+        if not retry or resp.status_code not in _TRANSIENT_STATUS:
+            return resp
+        try:
+            wait = int((resp.json().get("parameters") or {}).get("retry_after") or wait)
+        except (ValueError, TypeError, AttributeError):
+            pass
+    except (requests.ConnectionError, requests.Timeout):
+        if not retry:
+            raise
+    time.sleep(min(wait, 30))
+    return requests.post(url, json=payload, timeout=15)
+
+
+def _hide_token(fn):
+    """Lỗi kết nối của `requests` chứa nguyên URL, tức cả token bot; chỗ gọi in lỗi ra log. Ném lại
+    CÙNG kiểu lỗi, chữ đã che, bỏ chuỗi lỗi gốc (traceback cũng in token)."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*a, **k):
+        import requests
+        try:
+            return fn(*a, **k)
+        except requests.RequestException as e:
+            e.args = (re.sub(r"bot\d+:[^/\s'\"]+", "bot***", str(e)),)
+            e.__context__ = None
+            raise e from None
+    return wrapper
+
+
+@_hide_token
 def send_message(text: str, parse_mode: str = "HTML", allow_links: bool = False,
                  channel: "str | None" = None, sections: bool = False) -> dict:
     """Send text to the configured Telegram chat. Long briefs are split into
@@ -239,7 +282,7 @@ def send_message(text: str, parse_mode: str = "HTML", allow_links: bool = False,
         body = part if n == 1 else f"{part}\n<i>({i + 1}/{n})</i>"
         payload = {"chat_id": chat, "text": body, "parse_mode": parse_mode,
                    "disable_web_page_preview": True}
-        resp = requests.post(url, json=payload, timeout=15)
+        resp = _post_part(url, payload, retry=i > 0)
         new_id = _migrated_to(resp) if getattr(resp, "status_code", None) == 400 else None
         if new_id:
             # Group bị Telegram NÂNG lên supergroup (đổi quyền thành viên, cho
@@ -256,7 +299,7 @@ def send_message(text: str, parse_mode: str = "HTML", allow_links: bool = False,
                   f"({detail}) — gửi lại dạng plain")
             resp = requests.post(url, json={
                 "chat_id":                  chat,
-                "text":                     _TAG_RE.sub("", body),
+                "text":                     html.unescape(_TAG_RE.sub("", body)),
                 "disable_web_page_preview": True,
             }, timeout=15)
         if getattr(resp, "status_code", None) is not None and not resp.ok:
@@ -445,7 +488,7 @@ def _open_recs_block() -> str:
             # "quá hạn" sớm ~30% (vết 19/08).
             from vnstock_brief import _horizon_calendar_days
             overdue = " ⚠️ quá hạn" if age > _horizon_calendar_days(horizon) else ""
-            note = f" · {html.escape(lv['note'])}" if lv.get("note") else ""
+            note = f" · {lv['note']}" if lv.get("note") else ""
             lines.append(
                 f"  • <b>{ticker}</b> {action} @{_fmt_price(entry)}"
                 f" → TP {tp_pct:+.1f}% | SL {sl_pct:+.1f}%"
@@ -531,6 +574,9 @@ def _closed_today_block() -> str:
         icon_map = {"tp": "✅", "sl": "🛑", "expire": "⏰", "corp_action": "⏸"}
         lines = [f"📊 <b>Đóng hôm nay ({len(today_recs)} lệnh):</b>"]
         for c in today_recs:
+            if c.get("hit_target") == "no_fill":
+                lines.append(f"  🚫 <b>{c.get('ticker','?')}</b>: không khớp lệnh (giá không về entry)")
+                continue
             icon = icon_map.get(c.get("hit_target", ""), "•")
             pnl  = c.get("pnl_pct")
             # Đóng KHÔNG GIÁ (corp_action/stale) in "+0.00%" là nói dối: lệnh
@@ -578,6 +624,7 @@ def _lookup_token(channel: "str | None") -> str:
     return tok
 
 
+@_hide_token
 def bot_identity(channel: "str | None" = None) -> str:
     """"@username (tên hiển thị)" của bot mà token kênh trỏ tới (getMe) — để
     đối chiếu token ↔ bot mà không phải in token."""
@@ -592,6 +639,7 @@ def bot_identity(channel: "str | None" = None) -> str:
     return f"@{me.get('username', '?')} ({me.get('first_name', '')})"
 
 
+@_hide_token
 def find_chats(channel: "str | None" = None) -> list[dict]:
     """Các chat bot (của kênh) đã thấy trong 24h qua — để lấy id group mà
     KHÔNG phải dán token vào trình duyệt. Bot vừa được thêm vào group sinh
@@ -755,18 +803,22 @@ def push_morning_brief() -> dict:
     blocks.append("\n<i>Powered by VNStock Dashboard</i>")
 
     text = "\n".join(b for b in blocks if b is not None)
-    return send_message(text, **_section_split_kw())
+    resp = send_message(text, **_section_split_kw())
+    return resp if LAST_BRIEF_AGENT else {**resp, "no_brief": True}
 
 
 def push_close_brief(ai_block: "str | None" = None,
-                     engine: "str | None" = None) -> dict:
+                     engine: "str | None" = None,
+                     claude_error: "str | None" = None) -> dict:
     """Build and send the afternoon/close brief message.
 
     `ai_block` (30/09): thân brief ĐÃ SINH SẴN bởi engine ngoài (Claude Code
     qua `vnstock_brief_pack`) — đã qua guard/memory ở chỗ gọi; hàm này chỉ
     dọn markdown và dựng khung Telegram y như bản ladder. None = đường cũ:
     `_brief_snippet` chạy ladder agent. `engine` = nhãn in ở footer để người
-    đọc biết bản này do engine nào viết."""
+    đọc biết bản này do engine nào viết. `claude_error` = lý do Claude không
+    viết được (footer nói rõ). Không agent nào viết được ⇒ vẫn gửi thông báo,
+    trả thêm `no_brief: True` để chỗ gọi KHÔNG đóng dấu phiên này."""
     # Load .env up front so agent API keys are in os.environ before
     # _brief_snippet() checks agent availability (it runs before
     # send_message(), which is otherwise the first thing to load .env).
@@ -782,6 +834,10 @@ def push_close_brief(ai_block: "str | None" = None,
     LAST_BRIEF_AGENT = None
     ai_blk = (_snippet_from_text(ai_block) if ai_block
               else _brief_snippet("afternoon"))
+    no_brief = not ai_block and not LAST_BRIEF_AGENT
+    if no_brief:
+        ai_blk += ("\n⚠ Phiên này chưa có brief. Chạy lại trong tối nay, 🖥️ DESKTOP: "
+                   "python run.py brief")
     if not ai_block and not engine:
         engine = LAST_BRIEF_AGENT          # footer nói agent ladder nào viết
 
@@ -796,15 +852,21 @@ def push_close_brief(ai_block: "str | None" = None,
     ]
     if closed_blk:
         blocks += ["", closed_blk]
-    blocks.append(_powered_by(engine))
+    blocks.append(_powered_by(engine, claude_error))
 
     text = "\n".join(b for b in blocks if b is not None)
-    return send_message(text, **_section_split_kw())
+    resp = send_message(text, **_section_split_kw())
+    return {**resp, "no_brief": True} if no_brief else resp
 
 
-def _powered_by(engine: "str | None" = None) -> str:
+def _powered_by(engine: "str | None" = None, claude_error: "str | None" = None) -> str:
     """Footer Telegram; kèm tên engine khi thân brief do engine ngoài viết."""
     tail = f" · 🤖 {engine}" if engine else ""
+    if claude_error:
+        # Cùng cách với `vnstock_news_alert.format_message`: không escape (`send_message` tự làm),
+        # chỉ đổi `<>` để chữ lỗi không bị bộ lọc mở lại thành tag.
+        why = " ".join(str(claude_error).split())[:120].replace("<", "‹").replace(">", "›")
+        tail = f" · ⚠ Claude lỗi ({why})" + (f" — bản này do {engine} viết" if engine else "")
     return f"\n<i>Powered by VNStock Dashboard{tail}</i>"
 
 

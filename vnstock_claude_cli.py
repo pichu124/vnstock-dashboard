@@ -69,9 +69,17 @@ _ENV_LOADED = False
 # được, treo quá trần, rc≠0 (chưa đăng nhập) ⇒ mọi lượt gọi sau trong cùng
 # tiến trình trả lỗi NGAY thay vì mỗi điểm gọi lại đợi hết timeout (news
 # ⌈N/50⌉×300s + audit + reflection ≤3×300s… ⇒ đêm CLI treo ăn hết trần 240′).
-# Lỗi API (is_error, quá tải) KHÔNG memo — lượt sau có thể qua. Tiến trình
-# con (train/reflection) có memo riêng — vẫn chặn được 30×300s trong bước đó.
+# Lỗi API (is_error, quá tải) KHÔNG memo dù CLI thoát 1 — lượt sau có thể qua;
+# riêng lỗi ĐĂNG NHẬP (`_AUTH_ERR_RE`) thì memo. Tiến trình con (train/
+# reflection) có memo riêng — vẫn chặn được 30×300s trong bước đó.
 _DEAD_REASON: "str | None" = None
+
+# 401/403 chỉ tính khi đứng ngay sau "API Error"/"HTTP"/"status" — số trần có thể là
+# request id hay số token ("403,211 tokens").
+_AUTH_ERR_RE = re.compile(
+    r"failed to authenticate|invalid api key|/login\b|not logged in|authentication_error"
+    r"|oauth (?:token|session)|(?:api error|http|status(?: code)?)\W{0,3}40[13]\b(?![.,]\d)",
+    re.IGNORECASE)
 
 
 def reset_dead_memo() -> None:
@@ -243,7 +251,8 @@ def parse_cli_output(stdout: str) -> "tuple[str, str | None, dict]":
     stdout KHÔNG phải JSON là LỖI (giám khảo 30/09: đây là đường duy nhất chữ
     SAI — banner, cảnh báo — có thể lên Telegram nếu nhận làm brief).
     info: usage kiểu OpenAI (cache token cộng vào prompt), cost_usd,
-    duration_ms, model (thật), structured (dict khi --json-schema)."""
+    duration_ms, model (thật), structured (dict khi --json-schema),
+    api_error (chữ lỗi nguyên vẹn khi is_error)."""
     raw = (stdout or "").strip()
     if not raw:
         return "", "CLI không in gì (stdout rỗng)", {}
@@ -275,6 +284,7 @@ def parse_cli_output(stdout: str) -> "tuple[str, str | None, dict]":
     text = body.get("result")
     text = text if isinstance(text, str) else ""
     if body.get("is_error"):
+        info["api_error"] = text or str(body.get("subtype") or "?")
         return "", f"CLI báo lỗi: {(text or body.get('subtype') or '?')[:200]}", info
     if not text.strip() and not info.get("structured"):
         return "", f"CLI trả kết quả rỗng (subtype={body.get('subtype')})", info
@@ -365,9 +375,11 @@ def complete(user: str, *, system: "str | None" = None,
     info.setdefault("model", model)
     info["fallback"] = info["model"] != model
     if proc.returncode != 0 and not text:
-        tail = (proc.stderr or "").strip().splitlines()
+        api_err = info.get("api_error")
+        tail = [] if api_err else (proc.stderr or "").strip().splitlines()
         err = f"claude CLI rc={proc.returncode}: {(tail[-1] if tail else err or '?')[:200]}"
-        _mark_dead(err)                 # chưa đăng nhập / binary hỏng: cả đêm như nhau
+        if not api_err or _AUTH_ERR_RE.search(api_err):
+            _mark_dead(err)             # chưa đăng nhập / binary hỏng: cả đêm như nhau
     if err:
         _ledger_record(LEDGER_PROVIDER, info["model"], ok=False,
                        usage=info.get("usage"), error=err)

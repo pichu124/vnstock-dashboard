@@ -1081,14 +1081,90 @@ def test_run_all_sources_empty_is_a_warning_and_streak_counts(monkeypatch):
     assert na.read_status()["error_streak"] == 0 and na.read_status()["error"] is None
 
 
-def test_run_claude_fails_ladder_empty_flags_error_but_marks_seen(monkeypatch):
-    monkeypatch.setattr(nf, "analyze_item", lambda it: ("", ""))
+def test_run_claude_fails_ladder_empty_flags_error_and_leaves_items_unseen(monkeypatch):
+    """Hỏng CẢ LÔ (Claude lỗi + ladder rỗng) = chưa ai chấm ⇒ không được ghi sổ "đã thấy"
+    (trước đây mất hẳn tin của giờ đó). Luật "đã thấy, không chấm lại mãi" chỉ dành cho
+    TIN LẺ mà model đang sống bỏ qua — test ngay dưới."""
     rc, calls, sent = _run(monkeypatch, [_raw("Fed")], err="CLI chết")
     assert rc == 1 and not sent
     st = na.read_status()
     assert st["claude_error"] == "CLI chết" and st["engine"] == "none" and st["error"]
-    rec = next(iter(na.load_seen()["items"].values()))
-    assert rec["score"] is None and rec["sent"] is False     # đã thấy, không chấm lại mãi
+    assert st["unscored"] == 1 and na.load_seen()["items"] == {}
+
+
+@pytest.mark.parametrize("err", ["claude CLI quá 180s — bỏ", None])
+def test_one_poisonous_item_cannot_block_the_hourly_news_for_a_day(monkeypatch, err):
+    """Claude SỐNG nhưng trả rác/quá giờ vì chính lô đó: giữ lại chấm thêm MỘT lần, vẫn hỏng thì
+    ghi sổ như thường — không thì lô nào cũng chứa tin đó và tin giờ câm tới ~25h."""
+    poison = [_raw("Tin độc")]
+    for n in (1, 2):
+        _run(monkeypatch, poison, err=err, results=[])
+        assert na.read_status()["unscored"] == (1 if n == 1 else 0)
+    assert [r["title"] for r in na.load_seen()["items"].values()] == ["Tin độc"]
+    _, calls, _ = _run(monkeypatch, poison, results=[])
+    assert not calls
+
+
+def test_run_single_item_skipped_by_working_model_is_marked_seen(monkeypatch):
+    items = [_raw("Fed họp"), _raw("Tin bị bỏ qua")]
+    _run(monkeypatch, items, by_title={"Fed họp": {"muc_do": 50, "nhan": "x", "tac_dong": "y"}})
+    recs = {r["title"]: r["score"] for r in na.load_seen()["items"].values()}
+    assert recs == {"Fed họp": 50, "Tin bị bỏ qua": None}
+    assert na.read_status()["unscored"] == 0
+
+
+@pytest.mark.parametrize("prev", [None, "2026-10-02T09:07:00"])
+def test_run_outage_of_several_hours_rescored_once_engine_is_back(monkeypatch, prev):
+    """Claude + ladder chết 6 lượt giờ: cửa sổ nới dần tới tin của lượt hỏng ĐẦU, rồi về 3h."""
+    if prev:
+        na.write_status({"ran_at": prev, "covered_until": prev, "fetched": 5})
+    big = _raw("Fed bất ngờ hạ lãi suất", hours_ago=2.9)        # sát mép cửa sổ 3h của lượt hỏng đầu
+    src = [_src("rss:t", [big])]
+    sent, spy = _sender_spy()
+    _fake_complete(monkeypatch, err="API Error: 529")
+    windows = []
+    for h in range(6):
+        # Task Scheduler lệch vài phút mỗi lượt — cửa sổ không được phình theo làm tròn
+        na.run(now=NOW + timedelta(hours=h, minutes=(h % 2) * 7), sources=src, engine="claude", sender=spy)
+        windows.append(na.read_status()["window_h"])
+    assert not sent and windows[0] == 3 and windows[-1] <= 3 + 6
+    ok = [{"i": 0, "muc_do": 95, "nhan": "x", "tac_dong": "y"}]
+    calls = _fake_complete(monkeypatch, results=ok)
+    back = NOW + timedelta(hours=6)
+    na.run(now=back, sources=src, engine="claude", sender=spy)
+    assert len(sent) == 1 and "Fed bất ngờ" in sent[0]
+    st = na.read_status()
+    assert st["covered_until"] == back.isoformat(timespec="seconds") and st["unscored"] == 0
+    na.run(now=back + timedelta(hours=1), sources=src, engine="claude", sender=spy)
+    assert len(calls) == 1 and len(sent) == 1 and na.read_status()["window_h"] == 3
+
+
+def test_run_long_outage_window_and_batch_stay_capped(monkeypatch):
+    sent, spy = _sender_spy()
+    _fake_complete(monkeypatch, err="API Error: 529")
+    for h in range(0, 50, 2):
+        now = NOW + timedelta(hours=h)
+        items = [_raw(f"Tin số {i * 7919} giờ {h}", hours_ago=-h + i / 50, link=f"https://x/{h}/{i}")
+                 for i in range(100)]
+        srcs = [_src(f"rss:{k}", items[k::20]) for k in range(20)]
+        na.run(now=now, sources=srcs, engine="claude", sender=spy)
+    assert na.read_status()["window_h"] == na.DEFAULT_MAX_CATCHUP_H
+    calls = _fake_complete(monkeypatch, results=[{"i": i, "muc_do": 95, "nhan": "x", "tac_dong": "y"}
+                                                 for i in range(200)])
+    na.run(now=now + timedelta(hours=1), sources=srcs, engine="claude", sender=spy)
+    assert calls[0]["user"].count("### Tin i=") <= 2 * na.DEFAULT_MAX_SCORE
+    assert len(sent) == 1 and na.read_status()["sent"] <= na.DEFAULT_MAX_SEND
+
+
+def test_opposite_headline_after_sent_one_is_still_sent(monkeypatch):
+    """Hút ròng đã gửi, 5 giờ sau NHNN bơm ròng: khác đúng một chữ nhưng là tin MỚI."""
+    sent, spy = _sender_spy()
+    for h, t in ((0, "NHNN hút ròng 15.000 tỷ đồng qua thị trường mở"),
+                 (5, "NHNN bơm ròng 15.000 tỷ đồng qua thị trường mở")):
+        _fake_complete(monkeypatch, results=[{"i": 0, "muc_do": 92, "nhan": "x", "tac_dong": "y"}])
+        na.run(now=NOW + timedelta(hours=h), engine="claude", sender=spy,
+               sources=[_src("rss:t", [_raw(t, hours_ago=0.2 - h, link=f"https://x/{h}")])])
+    assert len(sent) == 2 and "bơm ròng" in sent[1]
 
 
 def test_run_dedups_cross_source_same_headline(monkeypatch):

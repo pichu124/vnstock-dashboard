@@ -114,6 +114,23 @@ def test_doctor_llm_ledger_states(tmp_path, monkeypatch):
     assert doc.check_llm_ledger()["status"] == "warn"      # quá nửa lỗi
 
 
+def test_doctor_llm_ledger_sees_claude_dead_behind_a_healthy_ladder(tmp_path, monkeypatch):
+    """23/12: Claude 0/9 mà Gemini 30/30 ⇒ tổng "9 lỗi/39 call" trông ổn."""
+    import vnstock_doctor as doc
+    monkeypatch.setattr(doc, "_META", tmp_path)
+    rows = {"ClaudeCode:claude-opus-5-5": {"calls": 9, "ok": 0, "fail": 9,
+                                           "last_error": "Failed to authenticate"},
+            "Gemini:x": {"calls": 30, "ok": 30, "fail": 0}}
+    _write_doctor_ledger(tmp_path, rows)
+    assert doc.check_llm_ledger()["status"] == "ok"         # máy cấu hình ladder: cố ý
+    monkeypatch.setenv("VNSTOCK_LLM_ENGINE", "claude")
+    r = doc.check_llm_ledger()
+    assert r["status"] == "warn" and "0/9" in r["message"] and "authenticate" in r["message"]
+    rows["ClaudeCode:claude-opus-5-5"]["ok"] = 1
+    _write_doctor_ledger(tmp_path, rows)
+    assert doc.check_llm_ledger()["status"] == "ok"
+
+
 # ─── Món 1: digest retry-kèm-lỗi ─────────────────────────────────────────────
 
 _GOOD = '{"tom_tat": "Bao cao tot", "stance": {}, "claims": [], "risks": []}'

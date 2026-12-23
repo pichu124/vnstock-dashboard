@@ -346,6 +346,46 @@ def test_api_error_does_not_trip_memo_but_rc_and_missing_exe_do(monkeypatch):
     assert vcc._DEAD_REASON and "claude" in vcc._DEAD_REASON
 
 
+def _rc1_error(monkeypatch, result, stderr=""):
+    """CLI thoát 1 kèm JSON is_error — dạng `claude -p` trả khi API/đăng nhập hỏng."""
+    vcc.reset_dead_memo()
+    body = json.dumps(_body(is_error=True, result=result))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 1, stdout=body, stderr=stderr))
+    return vcc.complete("U", exe="/fake/claude")
+
+
+@pytest.mark.parametrize("result", [
+    "API Error: 529 Overloaded",
+    'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}',
+    "API Error: Request timed out.",
+    'API Error: 400 {"message":"prompt is too long: 403,211 tokens > 200000 maximum"}',
+    'API Error: 529 {"error":{"type":"overloaded_error"},"request_id":"req_401 403"}',
+])
+def test_transient_api_error_with_rc1_does_not_kill_claude_for_the_night(monkeypatch, result):
+    """Một lượt quá tải (exit 1) từng tắt Claude cả đêm ⇒ brief tối rơi về ladder free."""
+    _ledger_spy(monkeypatch)
+    text, err, _ = _rc1_error(monkeypatch, result)
+    assert text == "" and "rc=1" in err and vcc._DEAD_REASON is None
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(
+        cmd, 0, stdout=json.dumps(_body(result="BRIEF")), stderr=""))
+    assert vcc.complete("U", exe="/fake/claude")[0] == "BRIEF"
+
+
+@pytest.mark.parametrize("result", [
+    "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.",
+    "Failed to authenticate: OAuth session expired and could not be refreshed",
+    "Invalid API key · Please run /login",
+    'API Error: 401 {"type":"error","error":{"type":"authentication_error"}}',
+    'API Error: 403 {"error":{"type":"forbidden","message":"Request not allowed"}}',
+])
+def test_auth_error_with_rc1_is_memoised(monkeypatch, result):
+    _ledger_spy(monkeypatch)
+    # dòng cảnh báo ở stderr không được che mất lý do thật trong JSON
+    _, err, _ = _rc1_error(monkeypatch, result, stderr="warning: gì đó\n")
+    assert vcc._DEAD_REASON and result[:20] in vcc._DEAD_REASON and result[:20] in err
+
+
 def test_is_shim_and_native_exe_preferred(monkeypatch, tmp_path):
     assert vcc.is_shim("C:\\npm\\claude.cmd") and vcc.is_shim("claude.BAT")
     assert not vcc.is_shim("/usr/bin/claude") and not vcc.is_shim(None)

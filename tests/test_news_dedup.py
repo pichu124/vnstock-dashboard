@@ -52,6 +52,39 @@ def _mk(title: str, date: str = "2026-05-28", ticker: str = "VCB") -> dict:
     return {"news_title": title, "_date_sort": date, "ticker": ticker}
 
 
+# Tiêu đề khác nhau ĐÚNG một cặp chữ trái nghĩa = hai tin khác nhau (giống ≥ 0,85 về ký tự).
+_OPPOSITE = [
+    ("NHNN hút ròng 15.000 tỷ đồng qua thị trường mở", "NHNN bơm ròng 15.000 tỷ đồng qua thị trường mở"),
+    ("Oil prices rise after OPEC decision on output", "Oil prices fall after OPEC decision on output"),
+    ("Fed giữ nguyên lãi suất, chứng khoán Mỹ tăng mạnh", "Fed giữ nguyên lãi suất, chứng khoán Mỹ giảm mạnh"),
+    ("Khối ngoại mua ròng HPG 300 tỷ", "Khối ngoại bán ròng HPG 300 tỷ"),
+    ("Moody's nâng xếp hạng tín nhiệm Việt Nam", "Moody's hạ xếp hạng tín nhiệm Việt Nam"),
+    ("Fed hikes interest rates by 25 basis points", "Fed cuts interest rates by 25 basis points"),
+    ("Foreign investors bought $50 mln of Vietnam stocks", "Foreign investors sold $50 mln of Vietnam stocks"),
+    ("Wall Street ends higher after inflation data", "Wall Street ends lower after inflation data"),
+    ("Giá vàng tăng, giá USD giảm trong phiên sáng nay", "Giá vàng giảm, giá USD tăng trong phiên sáng nay"),
+]
+_SAME = [
+    ("Oil Prices Settle Above $100", "Oil Prices Settle Back Above $100"),
+    ("Fed raises interest rates by 25 basis points", "Fed hikes interest rates by 25 basis points"),
+    ("Giá vàng tăng mạnh, USD giảm trong phiên sáng nay", "Giá vàng tăng mạnh, USD giảm trong phiên sáng 9/12"),
+    ("NHNN hút ròng 15.000 tỷ đồng qua thị trường mở", "NHNN hút ròng 15.000 tỷ đồng qua kênh thị trường mở"),
+]
+
+
+@pytest.mark.parametrize("a,b", _OPPOSITE)
+def test_opposite_headlines_are_two_stories(a, b):
+    out, n = deduplicate_news([_mk(a), _mk(b)])
+    assert n == 0 and [i["news_title"] for i in out] == [a, b]
+    assert deduplicate_news([_mk(b), _mk(a)])[1] == 0
+
+
+@pytest.mark.parametrize("a,b", _SAME)
+def test_reworded_headlines_still_dedupe(a, b):
+    out, n = deduplicate_news([_mk(a), _mk(b)])
+    assert n == 1 and out[0]["news_title"] == a
+
+
 def test_empty_list_returns_empty():
     out, n = deduplicate_news([])
     assert out == []
@@ -512,4 +545,49 @@ def test_cache_info_parsed_once_per_file_version(monkeypatch, tmp_path):
     assert len(calls) == 2
 
     captions = [str(c.args[0]) for c in st.caption.call_args_list if c.args]
-    assert any("**3** tin · cập nhật **30.0 phút trước**" in s for s in captions), captions
+    assert any("**3** tin · cập nhật **30 phút trước**" in s for s in captions), captions
+
+
+# ─── Trang Tin theo mã: tuổi cache + bộ lọc sau khi chấm sentiment ───────────
+
+def _render_news(monkeypatch, *, info=None, click=None):
+    import sys
+    import types
+    nn = types.ModuleType("vnstock_news")
+    nn.NEWS_CACHE_PATH = __import__("pathlib").Path("không-có-news_cache.json")
+    nn.cache_info = lambda: info or {"exists": True, "count": 3, "age_minutes": 5}
+    nn.load_news_cache = lambda: [dict(n) for n in _NEWS_TZ]
+    nn.news_context_block = lambda **k: ""
+    nn.NEWS_FALLBACK_DAYS = 3
+    scored: list = []
+    snt = types.ModuleType("vnstock_sentiment")
+    snt.available_provider = lambda: "Groq"
+    snt.attach_sentiments = lambda news: None
+    snt.scored_count = lambda news: len(scored)
+    snt.score_news_batch = lambda news, **k: scored.extend(news)
+    monkeypatch.setitem(sys.modules, "vnstock_news", nn)
+    monkeypatch.setitem(sys.modules, "vnstock_sentiment", snt)
+    st, news_tab = _news_tab_with_fake_st(monkeypatch)
+    st.button = lambda *a, key=None, **k: key == click
+    st.selectbox = lambda label, options=(), key=None, **k: (
+        "Tất cả" if key == "_news_recency_filter" else list(options)[0])
+    news_tab._render_ticker_news()
+    return st
+
+
+def test_scoring_sentiment_does_not_rerun_before_the_filters(monkeypatch):
+    """`st.rerun()` ngay sau khi chấm dừng lượt TRƯỚC các ô lọc ⇒ Streamlit dọn state của
+    chúng: màn hình còn ghi FPT mà danh sách đã về mọi mã."""
+    st = _render_news(monkeypatch, click="_news_score_sentiment")
+    assert not st.rerun.called
+    titles = {n["news_title"] for n in _NEWS_TZ}
+    assert titles <= {str(c.args[0]).strip("*") for c in st.markdown.call_args_list if c.args}
+
+
+@pytest.mark.parametrize("minutes, said", [
+    (5.0, "5 phút trước"), (150.0, "2.5 giờ trước"), (43201.3, "30.0 ngày trước")])
+def test_cache_age_is_readable(monkeypatch, minutes, said):
+    """"cập nhật 43201.3 phút trước" — không ai nhẩm ra là một tháng."""
+    st = _render_news(monkeypatch, info={"exists": True, "count": 40, "age_minutes": minutes})
+    line = next(str(c.args[0]) for c in st.caption.call_args_list if "Cache:" in str(c.args[0]))
+    assert f"cập nhật **{said}**" in line

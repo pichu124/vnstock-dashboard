@@ -11,6 +11,7 @@ import streamlit as st
 
 from dashboard.theme import PLOTLY_BG, TOKENS as _T, rgba
 from dashboard.ui import diag_on, page_header
+from vnstock_freshness import _format_age
 from datetime import datetime, date, timedelta, timezone
 import inspect
 import re
@@ -249,7 +250,8 @@ def _render_ticker_news() -> None:
 
     with ctrl_col1:
         if info["exists"] and info["count"]:
-            age_txt = f"{info['age_minutes']} phút trước" if info["age_minutes"] is not None else "N/A"
+            age_txt = (f"{_format_age(info['age_minutes'] * 60)} trước"
+                       if info["age_minutes"] is not None else "N/A")
             st.caption(f"📦 Cache: **{info['count']}** tin · cập nhật **{age_txt}**")
         else:
             st.caption("⚠️ Chưa có cache. Bấm **Cập nhật** để tải tin tức.")
@@ -390,7 +392,6 @@ def _render_ticker_news() -> None:
                 _snt_prog.empty()
                 _scored_now = _snt.scored_count(news)
                 _snt_status.success(f"✅ Đã chấm sentiment cho **{_scored_now}/{len(news)}** tin!")
-                st.rerun()
 
     # ── Cache freshness diagnostic ─────────────────────────────────────────
     # If even the NEWEST item in cache is days old, warn the user — the news

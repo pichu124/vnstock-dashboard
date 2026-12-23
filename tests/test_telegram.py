@@ -5,6 +5,7 @@ from __future__ import annotations
 from unittest.mock import patch, MagicMock
 
 import pytest
+import requests
 
 import vnstock_telegram as tg
 
@@ -96,6 +97,50 @@ def test_send_message_400_falls_back_to_plain(monkeypatch):
     retry_payload = mp.call_args_list[1][1]["json"]
     assert "parse_mode" not in retry_payload          # gửi plain
     assert retry_payload["text"] == "đậm nội dung"    # tag bị bỏ
+
+
+def _resp(code=200, **body):
+    r = MagicMock(status_code=code, ok=code < 400)
+    r.json.return_value = {"ok": code < 400, **body}
+    return r
+
+
+def test_send_message_plain_retry_has_no_html_entities(monkeypatch):
+    monkeypatch.setattr(tg, "_token",   lambda: "abc")
+    monkeypatch.setattr(tg, "_chat_id", lambda: "12345")
+    bad = _resp(400, description="Bad Request: can't parse entities")
+    with patch("requests.post", side_effect=[bad, _resp()]) as mp:
+        tg.send_message("<b>S&P 500</b> tăng, P/E < 15")
+    assert mp.call_args[1]["json"]["text"] == "S&P 500 tăng, P/E < 15"
+
+
+@pytest.mark.parametrize("glitch", [
+    requests.ConnectionError("reset"),
+    _resp(429, description="Too Many Requests", parameters={"retry_after": 3}),
+    _resp(502, description="Bad Gateway"),
+])
+def test_send_message_retries_only_the_failed_later_part(monkeypatch, glitch):
+    """Phần 2 vấp mạng: gửi lại ĐÚNG phần 2, không để chỗ gọi gửi lại cả phần 1."""
+    monkeypatch.setattr(tg, "_token",   lambda: "abc")
+    monkeypatch.setattr(tg, "_chat_id", lambda: "12345")
+    naps = []
+    monkeypatch.setattr("time.sleep", naps.append)
+    text = "\n".join(f"dòng {i} " + "x" * 90 for i in range(60))
+    with patch("requests.post", side_effect=[_resp(), glitch, _resp()]) as mp:
+        assert tg.send_message(text)["ok"] is True
+    got = [c[1]["json"]["text"] for c in mp.call_args_list]
+    assert len(got) == 3 and "(1/2)" in got[0] and "(2/2)" in got[1] and got[1] == got[2]
+    assert len(naps) == 1 and 0 < naps[0] <= 30
+
+
+def test_send_message_first_part_failure_still_raises_at_once(monkeypatch):
+    # Chưa phần nào tới nơi ⇒ chỗ gọi gửi lại cả bài là đúng, không thử lại ở đây.
+    monkeypatch.setattr(tg, "_token",   lambda: "abc")
+    monkeypatch.setattr(tg, "_chat_id", lambda: "12345")
+    with patch("requests.post", side_effect=requests.ConnectionError("reset")) as mp:
+        with pytest.raises(requests.ConnectionError):
+            tg.send_message("ngắn")
+    assert mp.call_count == 1
 
 
 def test_send_message_error_carries_api_description(monkeypatch):
@@ -616,3 +661,26 @@ def test_send_message_migration_hint_names_default_var(_clean_tg_env, monkeypatc
     with patch("requests.post", side_effect=[_migrated_resp(-1009), good]):
         tg.send_message("brief", channel="news")              # kênh news chưa có chat riêng
     assert "TELEGRAM_CHAT_ID=-1009" in capsys.readouterr().out
+
+
+def test_network_error_never_carries_the_bot_token(monkeypatch):
+    """`requests` nhét cả URL (có token) vào lỗi kết nối; chỗ gọi in lỗi ra run_daily.log."""
+    import traceback
+
+    import requests
+
+    import vnstock_telegram as tg
+    monkeypatch.setattr(tg, "_creds", lambda ch=None: ("123456:AA-bí_mật", "1"))
+
+    def post(url, **k):
+        try:
+            raise OSError(f"Max retries exceeded with url: {url}")
+        except OSError as e:
+            raise requests.ConnectionError(e)
+    monkeypatch.setattr(requests, "post", post)
+    try:
+        tg.send_message("x")
+        raise AssertionError("phải ném")
+    except requests.ConnectionError as e:
+        text = str(e) + traceback.format_exc()
+    assert "AA-b" not in text and "bot***" in text
