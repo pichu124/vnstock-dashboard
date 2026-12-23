@@ -424,15 +424,16 @@ class MarketScreener:
             console.print(f"[red]❌ Warehouse not found: {self.prices_dir}[/red]")
             raise FileNotFoundError(f"{self.prices_dir} not found")
 
-        # Lấy danh sách tickers có trong warehouse — lọc CW/Futures/Bond
+        # Lấy danh sách tickers có trong warehouse — lọc CW/Futures/Bond/chỉ số
         import re as _re2
         _CW  = _re2.compile(r"^C[A-Z]{2,4}\d{4}$")
         _OLD = _re2.compile(r"^[A-Z]{2,4}\d{5,6}$")
         _FUT = _re2.compile(r"^[A-Z]{2,6}F\d{4}$")
         _FT2 = _re2.compile(r"^[A-Z]{2}\d{2}F\d{4}$")
+        from vnstock_auth import is_index_symbol
         def _ok(s):
             s = s.upper()
-            if not s or s[0].isdigit(): return False
+            if not s or s[0].isdigit() or is_index_symbol(s): return False
             return not (_CW.match(s) or _OLD.match(s) or _FUT.match(s) or _FT2.match(s))
 
         all_tickers = [
@@ -524,8 +525,13 @@ class MarketScreener:
                 return pd.DataFrame()
 
             frames = []
+            has_copy = False
             for yd in sorted(year_dirs):
-                for pf in yd.glob("*.parquet"):
+                files = list(yd.glob("*.parquet"))
+                if len(files) > 1:      # "(conflicted copy)" Dropbox: mtime CŨ→MỚI, giữ bản MỚI
+                    has_copy = True     # (như `vnstock_strategy._read_ticker_dir`)
+                    files.sort(key=lambda f: f.stat().st_mtime)
+                for pf in files:
                     import pyarrow.parquet as pq
                     tbl = pq.read_table(str(pf),
                                         columns=["time","open","high","low","close","volume"])
@@ -537,6 +543,8 @@ class MarketScreener:
 
             df = pd.concat(frames, ignore_index=True)
             df["time"] = pd.to_datetime(df["time"])
+            if has_copy:
+                df = df.drop_duplicates("time", keep="last")
             df = df.sort_values("time").tail(self.lookback_days).reset_index(drop=True)
             from vnstock_price_units import normalize_price_units
             return normalize_price_units(df)

@@ -228,7 +228,7 @@ def test_conflicted_copy_counts_each_session_once_and_newest_file_wins(tmp_path)
     import vnstock_runner as vr
 
     root = mini_warehouse(tmp_path)
-    yd = next((root / "prices" / "ticker=AAA").glob("year=*"))
+    yd = max((root / "prices" / "ticker=AAA").glob("year=*"))     # năm MỚI nhất, kể cả đầu tháng 1
     main = pd.read_parquet(yd / "prices.parquet")
     copy = main.tail(10).assign(close=lambda d: d["close"] + 1.0)
     copy_pf = yd / "prices (PICHU's conflicted copy 2026-10-16).parquet"

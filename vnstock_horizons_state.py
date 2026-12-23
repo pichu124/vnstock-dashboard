@@ -56,7 +56,7 @@ def machine() -> str:
 # ── Đọc kho (chỉ đọc) ────────────────────────────────────────────────────
 
 def read_ticker(td: Path, min_year: int | None = None) -> pd.DataFrame:
-    """Gộp mọi parquet của một mã (kể cả "(conflicted copy)"), khử trùng ngày."""
+    """Gộp mọi parquet của một mã (kể cả "(conflicted copy)"), khử trùng ngày: bản mtime MỚI thắng."""
     frames = []
     for yd in sorted(td.glob("year=*")):
         try:
@@ -64,7 +64,10 @@ def read_ticker(td: Path, min_year: int | None = None) -> pd.DataFrame:
                 continue
         except ValueError:
             continue
-        for pf in yd.glob("*.parquet"):
+        files = list(yd.glob("*.parquet"))
+        if len(files) > 1:
+            files.sort(key=lambda f: f.stat().st_mtime)
+        for pf in files:
             try:
                 frames.append(pd.read_parquet(pf))
             except Exception:
@@ -80,7 +83,7 @@ def read_ticker(td: Path, min_year: int | None = None) -> pd.DataFrame:
     if "time" not in df.columns or "close" not in df.columns:
         return pd.DataFrame()
     df["time"] = pd.to_datetime(df["time"]).dt.normalize()
-    return (df.sort_values("time").drop_duplicates("time", keep="last")
+    return (df.drop_duplicates("time", keep="last").sort_values("time")
               .reset_index(drop=True))
 
 
@@ -127,8 +130,10 @@ def breadth_history(warehouse: Path, targets: list[date], universe: str | None =
                     sessions: list[date] | None = None) -> dict[date, dict]:
     """% mã trên MA200 + A/D cho TỪNG phiên, đếm như `compute_market_overview`:
     mã ≥5 bar trong 400 ngày lùi vào mẫu số; MA200 chỉ tính khi ≥200 bar trong cửa sổ;
-    A/D = bar cuối so bar liền trước. MA200 = SMA200 (PTKT P1 đợt 2) — 200 bar cuối luôn
-    nằm trong cửa sổ nên SMA toàn chuỗi = SMA cửa sổ. `VNSTOCK_INDICATOR_LEGACY=1` ⇒
+    A/D = bar CỦA PHIÊN ĐÓ so bar liền trước, mã không có bar phiên đó đứng ngoài
+    (`session_n` = số mã có bar; 0 ⇒ A/D None = không biết).
+    MA200 = SMA200 (PTKT P1 đợt 2) — 200 bar cuối luôn nằm trong cửa sổ nên SMA toàn chuỗi =
+    SMA cửa sổ. `VNSTOCK_INDICATOR_LEGACY=1` ⇒
     EMA200 (adjust=False) gieo ở bar đầu cửa sổ như runner cũ: EMA cửa sổ = EMA toàn chuỗi
     − (1−α)^k·(F[lo] − x[lo]) — O(1) mỗi phiên (đối chiếu ctx 58 phiên 06–10/2026: lệch TB
     0.8 điểm %).
@@ -146,7 +151,10 @@ def breadth_history(warehouse: Path, targets: list[date], universe: str | None =
     cut = tgt - np.timedelta64(_RUNNER_LOOKBACK_DAYS, "D")
     n_t = len(tgt)
     total = np.zeros(n_t, int); above = np.zeros(n_t, int)
-    adv = np.zeros(n_t, int); dec = np.zeros(n_t, int)
+    adv = np.zeros(n_t, int); dec = np.zeros(n_t, int); traded = np.zeros(n_t, int)
+    usual = np.zeros(n_t, int)          # mã có bar trong 5 phiên liền trước — mẫu số của sàn phủ
+    back5 = np.array([(cal[max(0, k - 5)] if (k := cal.searchsorted(d)) else d).date()
+                      for d in days], dtype="datetime64[D]")
     inv_n = np.zeros(n_t, int); inv_above = np.zeros(n_t, int)
     min_year = targets[0].year - 2
     legacy = indicator_legacy()
@@ -179,7 +187,9 @@ def breadth_history(warehouse: Path, targets: list[date], universe: str | None =
             inv = ok & investable_mask(df["time"], x, df["volume"], cal, days)
             inv_n += inv
             inv_above += inv & up
-        two = ok & (n >= 2)
+        usual += ok & (t[hi] >= back5)
+        two = ok & (t[hi] == tgt)
+        traded += two
         if two.any():
             h = hi[two]
             diff = x[h] - x[h - 1]
@@ -187,13 +197,18 @@ def breadth_history(warehouse: Path, targets: list[date], universe: str | None =
             adv[idx[diff > 0]] += 1
             dec[idx[diff < 0]] += 1
     out = {}
+    from vnstock_runner import _SESSION_MIN_COVERAGE
     for i, d in enumerate(targets):
         if total[i]:
+            # Kho đang đồng bộ dở: A/D đếm trên vài mã tới trước ⇒ "không biết", như runner.
+            known = traded[i] and traded[i] >= _SESSION_MIN_COVERAGE * usual[i]
             out[d] = {"total": int(total[i]),
                       **breadth_fields(int(total[i]), int(above[i]), int(inv_n[i]),
                                        int(inv_above[i]), universe),
-                      "advances": int(adv[i]), "declines": int(dec[i]),
-                      "ad_ratio": round(adv[i] / max(dec[i], 1), 2)}
+                      "session_n": int(traded[i]),
+                      "advances": int(adv[i]) if known else None,
+                      "declines": int(dec[i]) if known else None,
+                      "ad_ratio": round(adv[i] / max(dec[i], 1), 2) if known else None}
     return out
 
 
@@ -202,8 +217,10 @@ def live_breadth(warehouse: Path, as_of: date) -> tuple[dict, str]:
     nếu `data_date` khớp, không thì tái dựng từ parquet."""
     try:
         mo = json.loads((warehouse / "_meta" / "market_overview.json").read_text(encoding="utf-8"))
-        if str(mo.get("data_date") or "")[:10] == as_of.isoformat() and mo.get("breadth"):
-            return mo["breadth"], "market_overview"
+        b, day = mo.get("breadth"), as_of.isoformat()
+        # Đồng bộ dở ⇒ A/D đếm ở phiên TRƯỚC (`session_date`) dù vài mã đã có bar hôm nay.
+        if b and str(mo.get("data_date") or "")[:10] == day == (b.get("session_date") or day):
+            return b, "market_overview"
     except Exception:
         pass
     return breadth_history(warehouse, [as_of]).get(as_of, {}), "parquet"

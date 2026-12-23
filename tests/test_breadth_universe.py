@@ -195,7 +195,7 @@ def test_runner_and_breadth_history_agree(wh, monkeypatch, universe, stale, exp)
     assert tuple(b[k] for k in _KEYS) == exp
     assert tuple(h[k] for k in _KEYS) == exp
     assert b["above_ma200"] == round(exp[0] * exp[2] / 100)
-    assert b["total"] == h["total"] == 5                  # RSI/A-D vẫn trên mọi mã
+    assert b["total"] == h["total"] == 5                  # mẫu số MA200: mọi mã
     assert sorted(p.relative_to(root) for p in root.rglob("*")) == before
 
 
@@ -221,7 +221,200 @@ def test_breadth_history_universe_arg_matches_with_universe(wh):
     assert all(bu.with_universe(a[d], "investable") == i[d] for d in days)
 
 
+# ── A/D · RSI · đỉnh-đáy: chỉ mã CÓ BAR phiên mới nhất (12/2026) ─────────────
+
+def _overview(root: Path, tickers) -> dict:
+    import vnstock_runner as vr
+    (root / "_meta").mkdir(exist_ok=True)
+    pd.DataFrame({"ticker": list(tickers), "primary_industry": ["Thép"] * len(tickers)}).to_parquet(
+        root / "_meta" / "industry_classification.parquet", index=False)
+    return vr.build_market_overview(str(root))
+
+
+def _down_today(n: int) -> np.ndarray:
+    c = np.full(n, 20.0)
+    c[-1] = 19.0
+    return c
+
+
+_AD = ("advances", "declines", "unchanged")
+
+
+@pytest.fixture()
+def halted_wh(tmp_path):
+    """6 mã giao dịch hôm nay đều GIẢM; 9 mã ngừng giao dịch 60 phiên trước, đúng lúc đang tăng
+    ở đỉnh. Mã ngừng đông hơn ⇒ "ngày bar cuối phổ biến nhất" chọn nhầm phiên cũ."""
+    pytest.importorskip("pyarrow")
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    _write(tmp_path, "VNINDEX", s, np.linspace(1200, 1300, 300), vol)
+    live = [f"AA{x}" for x in "ABCDEF"]
+    halted = [f"HH{x}" for x in "ABCDEFGHI"]
+    for t in live:
+        _write(tmp_path, t, s, _down_today(300), vol)
+    for t in halted:
+        _write(tmp_path, t, s[:240], np.linspace(10, 20, 240), vol[:240])
+    return tmp_path, s, live, halted
+
+
+def test_halted_tickers_do_not_vote_in_todays_breadth(halted_wh):
+    root, s, live, halted = halted_wh
+    o = _overview(root, live + halted)
+    b = o["breadth"]
+    assert tuple(b[k] for k in _AD) == (0, 6, 0)
+    assert (b["ad_ratio"], b["new_highs"], b["new_lows"], b["net_new_highs"]) == (0.0, 0, 6, -6)
+    assert (b["rsi_overbought"], b["rsi_overbought_pct"]) == (0, 0.0)
+    assert (b["rsi_oversold"], b["rsi_oversold_pct"]) == (6, 100.0)      # mẫu số = mã có bar phiên đó
+    assert (b["session_date"], b["session_n"]) == (s[-1].date().isoformat(), 6)
+    assert b["total"] == b["ma200_n_all"] == 15                          # mẫu số MA200 giữ nguyên
+
+
+def test_sector_rows_drop_long_stale_tickers_but_ticker_list_keeps_them(halted_wh):
+    root, s, live, halted = halted_wh
+    o = _overview(root, live + halted)
+    assert [r["Số mã"] for r in o["sectors"]] == [6]
+    assert o["sectors"][0]["Giá 1T %"] == -5.0
+    assert {r["Mã"] for r in o["tickers"]} == set(live + halted)         # tra vốn hoá/ngành theo mã
+
+
+def test_sector_rows_follow_screener_stale_switch(halted_wh, monkeypatch):
+    root, s, live, halted = halted_wh
+    monkeypatch.setenv("VNSTOCK_SCREENER_STALE_SESSIONS", "0")           # 0 = tắt lọc
+    assert [r["Số mã"] for r in _overview(root, live + halted)["sectors"]] == [15]
+
+
+@pytest.mark.parametrize("vnindex_bars", [299, 290, 0])
+def test_breadth_survives_vnindex_lagging_behind_the_stocks(tmp_path, vnindex_bars):
+    """VNINDEX về trễ ~1 phiên (hoặc kho chưa có) — phiên mới nhất lấy từ chính cổ phiếu."""
+    pytest.importorskip("pyarrow")
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    if vnindex_bars:
+        _write(tmp_path, "VNINDEX", s[:vnindex_bars], np.linspace(1200, 1300, vnindex_bars),
+               vol[:vnindex_bars])
+    for t in ("AAA", "BBB"):
+        _write(tmp_path, t, s, _down_today(300), vol)
+    o = _overview(tmp_path, ["AAA", "BBB"])
+    assert tuple(o["breadth"][k] for k in _AD) == (0, 2, 0)
+    assert o["breadth"]["session_date"] == s[-1].date().isoformat()
+    assert o["sectors"][0]["Số mã"] == 2
+
+
+@pytest.mark.parametrize("n_ahead, exp_day, exp_ad", [
+    (2, -2, (0, 10, 0)),        # 2/10 mã đi trước một phiên ⇒ đếm phiên trước, đủ 10 mã
+    (6, -1, (6, 0, 0)),         # đồng bộ quá nửa ⇒ phiên mới; 4 mã chưa có bar không tính
+])
+def test_mid_sync_uses_latest_session_with_enough_coverage(tmp_path, n_ahead, exp_day, exp_ad):
+    pytest.importorskip("pyarrow")
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    c = np.full(300, 20.0)
+    c[-2], c[-1] = 19.0, 21.0                                            # hôm qua giảm, hôm nay tăng
+    _write(tmp_path, "VNINDEX", s, np.linspace(1200, 1300, 300), vol)
+    names = [f"AA{x}" for x in "ABCDEFGHIJ"]
+    for i, t in enumerate(names):
+        k = 300 if i < n_ahead else 299
+        _write(tmp_path, t, s[:k], c[:k], vol[:k])
+    b = _overview(tmp_path, names)["breadth"]
+    assert b["session_date"] == s[exp_day].date().isoformat()
+    assert tuple(b[k] for k in _AD) == exp_ad
+
+
+def test_whole_warehouse_behind_vnindex_keeps_sectors(tmp_path):
+    """Sync cổ phiếu hỏng 8 phiên, VNINDEX vẫn về: độ trễ đo tới phiên mới nhất CỦA CỔ PHIẾU ⇒
+    bảng ngành còn nguyên (data_date cũ đã báo kho trễ), không biến mất cả bảng."""
+    pytest.importorskip("pyarrow")
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    _write(tmp_path, "VNINDEX", s, np.linspace(1200, 1300, 300), vol)
+    _write(tmp_path, "AAA", s[:-8], _down_today(292), vol[:-8])
+    o = _overview(tmp_path, ["AAA"])
+    assert o["data_date"] == s[-9].date().isoformat()
+    assert [r["Số mã"] for r in o["sectors"]] == [1]
+
+
+def test_breadth_history_counts_only_tickers_with_a_bar_that_day(halted_wh):
+    """Cùng luật với runner cho phiên cuối; phiên cũ thì mã sau này ngừng vẫn được tính."""
+    import vnstock_horizons_state as hs
+    root, s, live, halted = halted_wh
+    b = _overview(root, live + halted)["breadth"]
+    last, old = s[-1].date(), s[200].date()
+    h = hs.breadth_history(root, [old, last])
+    assert {k: h[last][k] for k in ("total", "advances", "declines", "ad_ratio", "session_n")} \
+        == {k: b[k] for k in ("total", "advances", "declines", "ad_ratio", "session_n")} \
+        == {"total": 15, "advances": 0, "declines": 6, "ad_ratio": 0.0, "session_n": 6}
+    assert (h[old]["advances"], h[old]["declines"], h[old]["session_n"]) == (9, 0, 15)
+
+
+def test_breadth_history_without_any_bar_that_day_has_no_ad_vote(halted_wh):
+    """VNINDEX có phiên mà chưa mã nào có bar (kho đang đồng bộ) ⇒ A/D None = "không biết",
+    không phải 0 tăng / 0 giảm → tỉ lệ 0,00 → phiếu regime −1 giả."""
+    import vnstock_horizons_state as hs
+    from vnstock_regime import classify_regime
+    root, s, *_ = halted_wh
+    d = (s[-1] + pd.offsets.BDay(1)).date()
+    h = hs.breadth_history(root, [d])[d]
+    assert (h["advances"], h["declines"], h["ad_ratio"], h["session_n"]) == (None, None, None, 0)
+    assert "A/D ratio" not in [x["name"] for x in classify_regime({}, h, 0.0)["signals"]]
+
+
+def test_breadth_history_half_synced_session_has_no_ad_vote(tmp_path):
+    """20 mã, mới 3 mã (đều tăng) có bar phiên T ⇒ A/D "không biết", không phải 3/0."""
+    pytest.importorskip("pyarrow")
+    import vnstock_horizons_state as hs
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    _write(tmp_path, "VNINDEX", s, np.linspace(1200, 1300, 300), vol)
+    for i in range(20):
+        n = 300 if i < 3 else 299
+        _write(tmp_path, f"A{chr(65 + i)}A", s[:n], np.linspace(10, 20, 300)[:n], vol[:n])
+    prev, last = s[-2].date(), s[-1].date()
+    h = hs.breadth_history(tmp_path, [prev, last])
+    assert (h[prev]["advances"], h[prev]["session_n"]) == (20, 20)
+    assert (h[last]["advances"], h[last]["declines"], h[last]["ad_ratio"]) == (None, None, None)
+    assert h[last]["session_n"] == 3
+
+
+def test_stale_heavyweight_keeps_its_foreign_flow_and_market_cap(tmp_path):
+    """Mã lớn kho đứng 8 phiên (cách ly lệch cơ sở): giá/KL không góp vào ngành, nhưng NN ròng
+    và vốn hoá lấy từ nguồn khác, vẫn đúng ⇒ ngành không được mất."""
+    pytest.importorskip("pyarrow")
+    import vnstock_runner as vr
+    s = _sessions(300)
+    vol = np.full(300, 1e6)
+    _write(tmp_path, "VNINDEX", s, np.linspace(1200, 1300, 300), vol)
+    _write(tmp_path, "BBB", s[:-8], np.linspace(10, 20, 300)[:-8], vol[:-8])
+    _write(tmp_path, "AAA", s, _down_today(300), vol)
+    (tmp_path / "_meta").mkdir(exist_ok=True)
+    pd.DataFrame({"ticker": ["AAA", "BBB"], "primary_industry": ["Thép", "Điện"]}).to_parquet(
+        tmp_path / "_meta" / "industry_classification.parquet", index=False)
+    for t in ("AAA", "BBB"):
+        d = tmp_path / "companies" / f"ticker={t}"
+        d.mkdir(parents=True)
+        pd.DataFrame({"issue_share": [1e9]}).to_parquet(d / "overview.parquet", index=False)
+    nn = pd.DataFrame({"symbol": "BBB", "date": s[-5:], "net_value": -300e9})
+    o = vr.build_market_overview(str(tmp_path), fetch_nn=lambda: nn)
+    row = {r["Ngành"]: r for r in o["sectors"]}["Điện"]
+    assert row["NN 1T (tỷ)"] == -1500.0
+    assert row["Vốn hoá (tỷ)"] > 0
+    assert row["Số mã"] == 0 and pd.isna(row["Giá 1T %"]) and pd.isna(row["Biên 1T (%)"])
+
+
 # ── horizons: inputs ghi tập, brief_view không so 4 tuần khác tập ────────────
+
+def test_live_breadth_refuses_overview_counted_on_an_earlier_session(tmp_path):
+    """Đồng bộ dở: `data_date` hôm nay nhưng A/D là của phiên trước ⇒ đừng ghi cho hôm nay."""
+    from vnstock_horizons_state import live_breadth
+    meta = tmp_path / "_meta"
+    meta.mkdir()
+    (tmp_path / "prices").mkdir()
+    for session, src in (("2026-12-22", "parquet"), ("2026-12-23", "market_overview"),
+                         (None, "market_overview")):              # None = file ghi trước bản này
+        b = {"advances": 5, "declines": 1, **({"session_date": session} if session else {})}
+        (meta / "market_overview.json").write_text(
+            json.dumps({"data_date": "2026-12-23", "breadth": b}), encoding="utf-8")
+        assert live_breadth(tmp_path, date(2026, 12, 23))[1] == src
+
 
 def _closes(n: int = 260) -> tuple[list[date], list[float]]:
     s = _sessions(n)

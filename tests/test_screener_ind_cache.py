@@ -247,3 +247,11 @@ def test_eod_stale_reports_zero_sessions_when_vnindex_missing(stale_warehouse):
     got, stale = _oversold(stale_warehouse)
     assert got == {"FRESH", "STALE"}
     assert stale["sessions"] == 0 and stale["count"] == 0
+
+
+def test_index_folders_are_not_screened_as_stocks(tmp_path):
+    """Kho có thư mục giá của chỉ số (`ticker=VNINDEX`) ⇒ VNINDEX từng lọt vào kết quả preset."""
+    import vnstock_screener as sc
+    for t in ("VNINDEX", "VN30", "HNXINDEX", "UPCOMINDEX", "VCB", "VND"):
+        (tmp_path / "prices" / f"ticker={t}").mkdir(parents=True)
+    assert sc.MarketScreener(str(tmp_path)).tickers == ["VCB", "VND"]

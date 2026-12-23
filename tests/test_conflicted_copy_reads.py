@@ -17,6 +17,7 @@ lặng đã ngốn cả ngày 19/08.
 """
 from __future__ import annotations
 
+import os
 from datetime import date
 
 import pandas as pd
@@ -164,3 +165,67 @@ def test_dashboard_history_newer_file_wins(year_dir):
     os.utime(old, (0, 1_000_000))
     out = _dashboard_loader(root)("AAA")
     assert out["close"].tolist() == [55.0] * len(days)
+
+
+# ── Screener: `MarketScreener._load_ticker` (14 preset) ─────────────────────
+
+def _screener_wh(tmp_path):
+    """250 phiên (≤ 2 thư mục năm — screener chỉ đọc từ năm ngoái) đi ngang, phiên cuối +5%;
+    trả (bars, hàm ghi thêm bản conflicted)."""
+    days = list(pd.bdate_range(end=pd.Timestamp.today().normalize(), periods=250).date)
+    px = [20.0 + 0.1 * (i % 7) for i in range(249)]
+    bars = _bars(days, px + [px[-1] * 1.05])
+
+    def write(df, name):
+        out = []
+        for year, grp in df.groupby(pd.to_datetime(df["time"]).dt.year):
+            d = tmp_path / "prices" / "ticker=AAA" / f"year={year}"
+            d.mkdir(parents=True, exist_ok=True)
+            grp.to_parquet(d / name, index=False)
+            out.append(d / name)
+        return out
+
+    write(bars, "prices.parquet")
+    return bars, write
+
+
+_CONFLICT = "prices (PICHU's conflicted copy 2026-12-22).parquet"
+
+
+def test_screener_does_not_double_count_conflicted_copy(tmp_path):
+    from vnstock_screener import MarketScreener
+    bars, write = _screener_wh(tmp_path)
+    clean = MarketScreener(str(tmp_path))._indicators_for("AAA", 60)
+    write(bars, _CONFLICT)
+    s = MarketScreener(str(tmp_path))
+    df = s._load_ticker("AAA")
+    assert len(df) == 250 and df["time"].is_unique
+    dup = s._indicators_for("AAA", 60)
+    assert dup["chg_1d_pct"] == clean["chg_1d_pct"] == pytest.approx(5.0, abs=0.01)
+    assert dup == clean
+
+
+def test_screener_newer_file_wins(tmp_path):
+    import os
+
+    from vnstock_screener import MarketScreener
+    bars, write = _screener_wh(tmp_path)
+    for f in write(bars.assign(close=55.0), _CONFLICT):
+        os.utime(f, (0, 2_000_000))
+        os.utime(f.with_name("prices.parquet"), (0, 1_000_000))
+    df = MarketScreener(str(tmp_path))._load_ticker("AAA")
+    assert df["close"].tolist() == [55.0] * 250
+
+
+def test_horizons_reader_newer_file_wins_whatever_its_name(tmp_path):
+    """`read_ticker` gộp theo thứ tự glob ⇒ bản nào thắng là hên xui."""
+    from vnstock_horizons_state import read_ticker
+    yd = tmp_path / "ticker=AAA" / "year=2026"
+    yd.mkdir(parents=True)
+    names = ["2026.parquet", "2026 (PICHU's conflicted copy).parquet"]
+    for newest in names:
+        for n in names:
+            pf = yd / n
+            _bars(_days(), 20.0 if n == newest else 10.0).to_parquet(pf)
+            os.utime(pf, (2_000_000_000, 2_000_000_000) if n == newest else (1_000_000_000,) * 2)
+        assert set(read_ticker(tmp_path / "ticker=AAA")["close"]) == {20.0}

@@ -17,7 +17,7 @@ import argparse
 import json
 import os
 import warnings
-from datetime import datetime, time as dt_time
+from datetime import date, datetime, time as dt_time
 from pathlib import Path
 
 import pandas as pd
@@ -29,7 +29,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent))
 from vnstock_auth import keep_schema_warnings
 keep_schema_warnings()      # bảng thế hệ 6 khác thế hệ 5 vẫn phải hiện cảnh báo
-from vnstock_screener import MarketScreener, PRESETS, stale_limit
+from vnstock_screener import MarketScreener, PRESETS, stale_lag, stale_limit
 from vnstock_indicators import rsi_default, trend_ma
 
 from rich.console import Console
@@ -266,6 +266,56 @@ def excl_missing_totals(totals: dict, gtgd_by_ticker: dict, missing: list) -> di
             for d, t in totals.items()}
 
 
+# Phiên của độ rộng phải có bar ở ≥ nửa số mã thường có: vài mã đi trước một phiên (đồng bộ
+# dở, bar rác ngày nghỉ) không được kéo cả thị trường sang ngày chưa có dữ liệu.
+_SESSION_MIN_COVERAGE = 0.5
+
+
+def breadth_session(series: list) -> "date | None":
+    """Phiên mới nhất CỦA CỔ PHIẾU: số mã có bar ≥ `_SESSION_MIN_COVERAGE` × trung vị 20 phiên
+    liền trước. Không lấy lịch VNINDEX (về trễ ~1 phiên so với cổ phiếu) và không lấy "ngày bar
+    cuối phổ biến nhất" (mã ngừng giao dịch cùng một ngày có thể đông hơn)."""
+    from collections import Counter
+    from statistics import median
+    counts = Counter(d for t, *_ in series for d in t[-22:].tolist())
+    days = sorted(counts, reverse=True)
+    for i, d in enumerate(days):
+        older = [counts[x] for x in days[i + 1:i + 21]]
+        if not older or counts[d] >= _SESSION_MIN_COVERAGE * median(older):
+            return d
+    return None
+
+
+def session_breadth(series: list, day) -> dict:
+    """A/D · RSI · đỉnh/đáy 52 tuần tại phiên `day`, chỉ trên mã CÓ BAR phiên đó — mã ngừng giao
+    dịch từ lâu không có biến động "hôm nay". `series` = [(ngày, close, rsi, high, low)] từng mã,
+    sắp tăng. % RSI chia cho `session_n`."""
+    import numpy as np
+    n = ov = ob = adv = dec = unch = hi = lo = 0
+    for t, c, rsi, high, low in series:
+        i = int(np.searchsorted(t, np.datetime64(day), side="right")) - 1
+        if i < 1 or t[i] != np.datetime64(day):
+            continue
+        n += 1
+        ov += bool(rsi[i] < 30)             # NaN (chưa đủ bar / giá đứng hẳn) ⇒ không đếm
+        ob += bool(rsi[i] > 70)
+        adv += bool(c[i] > c[i - 1])
+        dec += bool(c[i] < c[i - 1])
+        unch += bool(c[i] == c[i - 1])
+        if i >= 49:
+            lo_i = max(0, i - 251)
+            hi += bool(c[i] >= np.fmax.reduce(high[lo_i:i + 1]) * 0.98)
+            lo += bool(c[i] <= np.fmin.reduce(low[lo_i:i + 1]) * 1.02)
+    return {
+        "session_date": day.isoformat(), "session_n": n,
+        "rsi_oversold": ov, "rsi_oversold_pct": round(ov / max(n, 1) * 100, 1),
+        "rsi_overbought": ob, "rsi_overbought_pct": round(ob / max(n, 1) * 100, 1),
+        "advances": adv, "declines": dec, "unchanged": unch,
+        "ad_ratio": round(adv / max(dec, 1), 2),
+        "new_highs": hi, "new_lows": lo, "net_new_highs": hi - lo,
+    }
+
+
 # 3M = 60 phiên (như Net BS "3m" = tail(60)). Feed NN chỉ kéo ~20 phiên nên
 # cửa sổ 90 ngày phủ ĐÚNG dữ liệu của 30 ngày: "NN 3M" từng bằng hệt "NN 1M" và
 # analyzer đọc thành xu hướng (cờ "NN ACCUMULATING: pace 1M nhanh hơn avg 3M").
@@ -388,9 +438,9 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
     as_of = sessions[-1:]
 
     rows = []
-    b_total = b_ma200 = b_rsi_ov = b_rsi_ob = 0
+    b_total = b_ma200 = 0
     b_inv = b_inv_ma200 = 0
-    b_adv = b_dec = b_unch = b_hi = b_lo = 0
+    _series: list[tuple] = []         # (ngày, close, rsi, high, low) từng mã → `session_breadth`
     _gtgd_day_rows: list[tuple] = []  # (bar_date, giá×KLGD tỷ) → tổng GTGD phiên mới nhất
     _gtgd_by_ticker: dict = {}        # ticker → {date: giá×KLGD tỷ} 22 bar cuối (#18)
     _max_data_date = None  # latest stock bar date actually used (breadth data date)
@@ -454,23 +504,10 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
                 b_inv += 1
                 b_inv_ma200 += above
 
-            rsi_val = rsi_default(c).iloc[-1]
-            if not np.isnan(rsi_val):
-                if rsi_val < 30: b_rsi_ov += 1
-                elif rsi_val > 70: b_rsi_ob += 1
-
-            if len(c) >= 2:
-                chg1d = c.iloc[-1] - c.iloc[-2]
-                if chg1d > 0: b_adv += 1
-                elif chg1d < 0: b_dec += 1
-                else: b_unch += 1
-
-            if len(df) >= 50:
-                year_df = df.tail(252)
-                h52 = year_df["high"].astype(float).max()
-                l52 = year_df["low"].astype(float).min()
-                if last >= h52 * 0.98: b_hi += 1
-                if last <= l52 * 1.02: b_lo += 1
+            # Phiên mới nhất chỉ biết sau khi quét hết ⇒ giữ chuỗi, đếm ở `session_breadth`.
+            _series.append((df["time"].to_numpy().astype("datetime64[D]"), c.to_numpy(),
+                            rsi_default(c).to_numpy(), df["high"].to_numpy(dtype=float),
+                            df["low"].to_numpy(dtype=float)))
 
             # Sector metrics (only classified tickers)
             if ticker not in valid_tickers:
@@ -526,7 +563,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
             freefloat_shares = issue_share * freefloat_pct / 100
 
             rows.append({
-                "ticker": ticker, "last": round(last, 2),
+                "ticker": ticker, "last": round(last, 2), "last_bar": _bar_date,
                 "vol5": vol5, "vol10": vol10, "vol20": vol20,
                 "vol5_sum": vol5_sum, "vol10_sum": vol10_sum, "vol20_sum": vol20_sum,
                 "mktcap": round(mktcap, 1), "mktcap_proxy": round(mktcap_proxy, 1),
@@ -541,18 +578,12 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
 
     # Breadth
     breadth = {}
-    if b_total > 0:
+    session = breadth_session(_series)
+    if session is not None:
         breadth = {
             "total": b_total,
             **breadth_fields(b_total, b_ma200, b_inv, b_inv_ma200),
-            "rsi_oversold": b_rsi_ov,
-            "rsi_oversold_pct": round(b_rsi_ov / b_total * 100, 1),
-            "rsi_overbought": b_rsi_ob,
-            "rsi_overbought_pct": round(b_rsi_ob / b_total * 100, 1),
-            "advances": b_adv, "declines": b_dec, "unchanged": b_unch,
-            "ad_ratio": round(b_adv / max(b_dec, 1), 2),
-            "new_highs": b_hi, "new_lows": b_lo,
-            "net_new_highs": b_hi - b_lo,
+            **session_breadth(_series, session),
         }
 
     if not rows:
@@ -581,12 +612,15 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
             [r["ticker"] for r in sorted(rows, key=lambda r: -r.get("mktcap", 0))])
 
     # Aggregate by industry
-    def agg(grp):
+    def agg(everyone):
+        # Mã kho đứng im (`_live` False) không góp GIÁ/KL; NN, Net BS, vốn hoá lấy nguồn khác nên
+        # vẫn cộng — mã lớn bị cách ly vài phiên không được kéo cả NN ròng của ngành đi mất.
+        grp = everyone[everyone["_live"]]
         n = len(grp)
         v20 = grp["vol20"].sum()
         v5 = grp["vol5"].sum()
         v10 = grp["vol10"].sum()
-        total_mktcap = grp["mktcap"].sum()
+        total_mktcap = everyone["mktcap"].sum()
         gtgd_tb = grp["mktcap_proxy"].sum()
         vs   = grp["vol5_sum"].sum()
         vs10 = grp["vol10_sum"].sum()
@@ -600,7 +634,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         vol20_free = round(vs20 / ff_sh * 100, 2) if ff_sh > 0 else None
 
         # Foreign flow (tỷ VND)
-        tickers_in = grp["ticker"].tolist()
+        tickers_in = everyone["ticker"].tolist()
         net_w = sum(nn_w.get(t, 0) for t in tickers_in)
         net_m = sum(nn_m.get(t, 0) for t in tickers_in)
         net_3m_v = sum(nn_3m.get(t, 0) for t in tickers_in)
@@ -611,7 +645,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         net_bs_3m = sum(nb_data.get(t, {}).get("3m", 0) for t in tickers_in)
         net_bs_6m = sum(nb_data.get(t, {}).get("6m", 0) for t in tickers_in)
 
-        total_freefloat = grp["freefloat_val"].sum()
+        total_freefloat = everyone["freefloat_val"].sum()
         return pd.Series({
             "Số mã": n,
             "Vốn hoá (tỷ)": round(total_mktcap, 0),
@@ -626,9 +660,9 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
             "Vol 10/Free %": vol10_free,
             "Vol 20/Free %": vol20_free,
             "Vol 5/20 %": vol5_20,
-            "Biên 1T (%)": round(grp["amp5"].mean(), 1),
-            "Biên 1M (%)": round(grp["amp20"].mean(), 1),
-            "Biên 3M (%)": round(grp["amp60"].mean(), 1),
+            "Biên 1T (%)": round(grp["amp5"].mean(), 1) if n else None,
+            "Biên 1M (%)": round(grp["amp20"].mean(), 1) if n else None,
+            "Biên 3M (%)": round(grp["amp60"].mean(), 1) if n else None,
             "Giá 1T %": round(grp["chg5"].dropna().mean(), 1) if grp["chg5"].notna().any() else None,
             "Giá 1M %": round(grp["chg20"].dropna().mean(), 1) if grp["chg20"].notna().any() else None,
             "Giá 3M %": round(grp["chg60"].dropna().mean(), 1) if grp["chg60"].notna().any() else None,
@@ -643,7 +677,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
 
     # Ticker display data
     import numpy as np
-    tick_display = merged.copy()
+    tick_display = merged.drop(columns="last_bar")
     tick_display["Vốn hoá (tỷ)"] = tick_display["mktcap"].round(0)
     tick_display["Freefloat (tỷ)"] = tick_display["freefloat_val"].round(0)
     tick_display["GTGD TB (tỷ)"] = tick_display["mktcap_proxy"].round(1)
@@ -689,6 +723,17 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
     from vnstock_sectors import custom_sector_for
     merged["_sector_group"] = (
         merged["ticker"].map(custom_sector_for).fillna(merged["industry"]))
+
+    # Mã kho đứng im (`stale_lag`, cùng ngưỡng screener) không góp vào "Giá 1T %", KL của
+    # ngành (NN + vốn hoá vẫn tính); bảng từng mã giữ nguyên (tra vốn hoá/ngành). Lịch cắt ở phiên mới nhất của cổ phiếu:
+    # cả kho trễ hơn VNINDEX thì không mã nào bị bỏ oan.
+    _cal = sessions[sessions <= pd.Timestamp(session)]
+    _lag = {d: stale_lag(d, _cal) for d in merged["last_bar"].unique()}
+    merged["_live"] = merged["last_bar"].map(_lag) == 0
+    if not merged["_live"].any():       # chỉ mã chưa phân ngành còn giao dịch
+        merged["_live"] = True
+    if n_old := int((~merged["_live"]).sum()):
+        console.log(f"  ⏸ {n_old:,} mã kho cũ không góp giá/KL vào bảng ngành")
 
     result = merged.groupby("_sector_group").apply(agg).reset_index()
     result = result.rename(columns={"_sector_group": "Ngành"})
