@@ -618,6 +618,8 @@ def test_a_lost_holdings_note_is_reported_every_session(note):
         assert f"{day}/12" in sent[0] and "chưa gửi được" in sent[0]
         assert "không gửi được tin danh mục sau 3 lần" in sent[0]
         assert "🖥️ DESKTOP" in sent[0] and "python run.py holdings-note" in sent[0]
+        # Danh mục trống mà có cảnh báo giá thì tin này cũng mất: đừng chỉ nói về mã đang giữ.
+        assert "Mức cắt lỗ, cảnh báo giá và hạn quyền mua tối nay chưa được báo." in sent[0]
 
 
 def test_a_lost_holdings_note_is_reported_once_per_session(note):

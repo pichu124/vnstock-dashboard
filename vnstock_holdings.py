@@ -43,10 +43,12 @@ LIMIT_LABELS = {
 }
 UNSET = object()                    # cash_million: "không đụng" khác với None = "chưa ghi"
 EXPIRING_DAYS = 3
+ROUNDING = 0.001                    # hai lần làm tròn giá kho tới 10 đồng lệch nhau nhiều nhất chừng này
 ANCHOR_MAX_AGE_DAYS = 10            # bar cũ hơn thì có thể còn ở cơ sở giá trước quyền
 _TITLE_CUT = 90                     # `vnstock_events` cắt tiêu đề ở đây: "100:15" có thể còn "100:1"
 _READ_TRIES, _READ_PAUSE = 3, 0.1   # Dropbox/antivirus khoá file trong chốc lát
-_META_FILES = ("portfolio", "holding_plans", "holding_limits", "sales_history")
+_META_FILES = ("portfolio", "holding_plans", "holding_limits", "sales_history", "price_alerts",
+               "holdings_feed")
 
 
 class StaleWrite(ValueError):
@@ -290,7 +292,7 @@ def save_sales(warehouse, sales: list[dict]) -> None:
 
 
 def conflicted_copies(warehouse) -> list[str]:
-    """Tên bản Dropbox "conflicted copy" của bốn file danh mục: hai máy cùng ghi, một bên bị gạt ra."""
+    """Tên bản Dropbox "conflicted copy" của các file danh mục: hai máy cùng ghi, một bên bị gạt ra."""
     return sorted(p.name for p in (Path(warehouse) / "_meta").glob("*")
                   if p.name.startswith(_META_FILES) and "conflicted copy" in p.name.lower())
 
@@ -399,30 +401,33 @@ def plan_active(plan: "dict | None", lots: list[dict]) -> bool:
     return min(days) <= max(d for d in (_day(plan["set_on"]), _day(plan.get("held_to"))) if d)
 
 
-def _apply_events(vnd: float, by_day: list, bars: list) -> "tuple[float, list]":
-    """Quy đổi `vnd` qua từng ngày GDKHQ; ngày không đọc được tỉ lệ thì bỏ qua và kê ra.
+def _apply_events(vnd: float, by_day: list, bars: list) -> "tuple[float, float, list]":
+    """(mức cao, mức thấp, ngày không đọc được tỉ lệ) sau khi quy đổi `vnd` qua từng ngày GDKHQ.
 
     Tiền cổ tức tính thành phần trăm của giá NGAY TRƯỚC ngày đó, đúng cách kho sẽ nhân giá cũ: trừ thẳng
     số đồng vào mức cắt thì mức thấp hơn, và tự đổi khi kho điều chỉnh. Không có giá đó, hoặc nó đã bị
-    trừ cổ tức rồi (không neo thì không biết), thì trừ thẳng lại là số cao hơn."""
-    unread = []
+    trừ cổ tức rồi (không neo thì không biết), thì trừ thẳng lại là số cao hơn. Mức cắt lỗ canh theo số cao;
+    cảnh báo "lên trên" cần cả số thấp để biết giá có đang nằm giữa hai số không."""
+    unread, low = [], vnd
     for day, titles in by_day:
-        price = next((close * 1000 for d, close, _ in reversed(bars) if d < day), vnd)
-        levels = [vnd * adj / p for p in (price, vnd) if (adj := adjusted_price(p, titles))]
-        if not levels or any(len(t) >= _TITLE_CUT for t in titles):
+        price = next((close * 1000 for d, close, _ in reversed(bars) if d < day), None)
+
+        def restated(level: float) -> list:
+            return [level * adj / p for p in (price or level, level) if (adj := adjusted_price(p, titles))]
+        if not restated(vnd) or any(len(t) >= _TITLE_CUT for t in titles):
             unread.append(day)
         else:
-            vnd = max(levels)
-    return vnd, unread
+            vnd, low = max(restated(vnd)), min(restated(low) or [low])
+    return vnd, low, unread
 
 
 def _once(by_day: list) -> list:
     return [(day, without_repeats(titles)) for day, titles in by_day]
 
 
-def _in_factor(factor: float, by_day: list, bars: list) -> "tuple[float, int] | None":
-    """Kho đã nhân `factor` vào giá cũ: bao nhiêu ngày GDKHQ ĐẦU TIÊN đã nằm trong đó? Sự kiện sau có
-    thể tới khi kho mới điều chỉnh cho sự kiện trước. (độ lệch, số ngày); None = không khớp ngày nào.
+def _in_factor(factor: float, by_day: list, bars: list) -> "tuple[float, int, float] | None":
+    """Kho đã nhân `factor` vào giá cũ: bao nhiêu ngày GDKHQ ĐẦU TIÊN đã nằm trong đó? Sự kiện sau có thể
+    tới khi kho mới điều chỉnh cho sự kiện trước. (độ lệch, số ngày, hệ số theo chữ); None = không khớp.
 
     3,000 đồng là bao nhiêu phần trăm thì tuỳ giá NGAY TRƯỚC ngày đó, không phải giá lúc neo. Giá đó
     trong kho đã trừ chính quyền này và các quyền sau nó, nên đi lùi từ quyền cuối mà cộng trả lại."""
@@ -437,7 +442,7 @@ def _in_factor(factor: float, by_day: list, bars: list) -> "tuple[float, int] | 
             expect *= after / (after * (1 + c["share_ratio"]) + c["cash_vnd"])
         off = abs(factor / expect - 1)
         if off <= TOL:
-            fits.append((off, n))
+            fits.append((off, n, expect))
     return min(fits, default=None)
 
 
@@ -455,7 +460,8 @@ def _events_by_day(ticker: str, after: date, through: date) -> list:
 
 
 def effective_stop(ticker: str, plan: "dict | None", session: date, warehouse) -> dict:
-    """Mức cắt theo cơ sở giá của `session`: {status, stop, original, days, note, review}.
+    """Mức cắt theo cơ sở giá của `session`: {status, stop, low, original, days, note, review}. `low` =
+    số thấp nhất cũng đọc ra được từ cùng các quyền đó (cổ tức tiền mặt trừ thẳng hay theo phần trăm).
 
     ĐO TRƯỚC, đọc chữ sau: giá kho tại ngày neo đã đổi so với lúc đặt mức ⇒ nhân đúng tỉ lệ đo
     được, rồi áp tiếp tiêu đề của những quyền kho chưa kịp tính. Chưa đổi mà có sự kiện quyền ⇒ tính
@@ -465,7 +471,7 @@ def effective_stop(ticker: str, plan: "dict | None", session: date, warehouse) -
     đang nhờ người dùng xem lại mức: lưu lại đúng số đó phải làm lời nhắc biến mất.
     """
     original = plan.get("stop") if plan else None
-    out = {"status": "none", "stop": None, "original": original, "days": [], "note": "",
+    out = {"status": "none", "stop": None, "low": None, "original": original, "days": [], "note": "",
            "review": False}
     if not original:
         return out
@@ -494,16 +500,19 @@ def effective_stop(ticker: str, plan: "dict | None", session: date, warehouse) -
             # Sổ ghi trùng một ngày thì chính tỉ lệ đo được nói đó là một quyền hay hai.
             fits = [f for days in (known, _once(known)) if (f := _in_factor(factor, days, bars))]
             if fits:
-                n = min(fits)[1]
-                stop, restated = measured, [d for d, _ in known[:n]]
+                off, n, expect = min(fits)
+                # Kho làm tròn giá tới 10 đồng nên hệ số đo được lệch theo: 30,000 thành 30,003. Lệch chừng
+                # ấy thì lấy hệ số theo chữ, không thì đóng cửa đúng bằng mức lại thành chưa tới.
+                stop = stop * expect if off <= ROUNDING else measured
+                restated = [d for d, _ in known[:n]]
                 pending = [x for x in known[n:] if x[0] <= session]
             else:
                 either = _either(stop, measured)
                 notes.append(f"{either} (giá trong kho không khớp quyền {_dm(out['days'])})" if by_day
                              else f"giá quá khứ trong kho đã điều chỉnh, {either}")
                 stop, review = max(stop, measured), True
-    twice, _ = _apply_events(stop, pending, bars)
-    stop, unread = _apply_events(stop, _once(pending), bars)
+    twice, *_ = _apply_events(stop, pending, bars)
+    stop, low, unread = _apply_events(stop, _once(pending), bars)
     if round(twice) != round(stop):          # một quyền bị ghi hai lần, hay hai quyền thật bằng nhau?
         days = _dm(d for d, titles in pending if d not in unread and without_repeats(titles) != titles)
         notes.append(f"{_either(stop, twice)} (lịch ghi trùng quyền {days})")
@@ -513,7 +522,7 @@ def effective_stop(ticker: str, plan: "dict | None", session: date, warehouse) -
         notes.append(f"đã quy đổi theo quyền {_dm(restated)}")
     if unread:
         notes.append(f"có sự kiện {_dm(unread)} app không đọc được tỉ lệ, xem lại mức này")
-    out.update(status="ok", stop=float(round(stop)), note="; ".join(notes),
+    out.update(status="ok", stop=float(round(stop)), low=float(round(low)), note="; ".join(notes),
                review=review or bool(unread))
     return out
 

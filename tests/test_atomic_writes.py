@@ -184,6 +184,8 @@ _MUST_BE_ATOMIC = [
     ("vnstock_holdings.py", "kế hoạch thoát, ngưỡng, tiền mặt, sổ bán + danh mục — user gõ tay, mất là mất hẳn"),
     ("vnstock_holdings_note.py", "holdings_note.json — dấu đã gửi + nền 'Vừa đổi'; cụt là gửi trùng"),
     ("vnstock_exchange_status.py", "exchange_status.json — cờ của Sở + dấu probe; cụt là bước đêm tắt"),
+    ("vnstock_holdings_feed.py", "holdings_feed.json — hạn quyền mua + dấu probe; cụt là mất quyền không ai nhắc"),
+    ("vnstock_price_alerts.py", "price_alerts.json — cảnh báo user tự đặt, mất là không tải lại được"),
     ("vnstock_macro.py", "macro_indicators.json — PMI user nhập tay, cụt là không tải lại được"),
 ]
 

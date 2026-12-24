@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import date as _date, timedelta as _td
 from pathlib import Path
@@ -76,6 +77,21 @@ def _day_cache_path(day: str) -> Path:
     return _DAY_CACHE_DIR / f"{day}.parquet"
 
 
+def _read_day_cache(day: str) -> "pd.DataFrame | None":
+    """Bảng đã đệm của phiên `day`; None = không có, rỗng/cụt (vd bản trước khi có sàn) hay
+    hỏng/dở (Dropbox): không biết gì về phiên đó."""
+    path = _day_cache_path(day)
+    if not path.exists():
+        return None
+    try:
+        cached = pd.read_parquet(path).reindex(columns=FOREIGN_NET_COLS).reset_index(drop=True)
+        if int((cached["foreign_net_value"].fillna(0) != 0).sum()) >= _MIN_CACHE_NONZERO:
+            return cached
+    except Exception:
+        pass
+    return None
+
+
 def foreign_net_for_date(day: str, use_cache: bool = True) -> pd.DataFrame:
     """NN ròng TỪNG MÃ của phiên ``day`` (ISO) trên cả thị trường.
 
@@ -83,18 +99,10 @@ def foreign_net_for_date(day: str, use_cache: bool = True) -> pd.DataFrame:
     bảng rỗng khi nguồn không có phiên đó. Lỗi của vnstock (chưa khai nguồn, hạn mức,
     mạng…) ném NGUYÊN VẸN — chỗ gọi quyết định giữ cache cũ.
     """
-    import os
-
     use_cache = use_cache and os.getenv(_DAY_CACHE_ENV, "1").strip() != "0"
     path = _day_cache_path(day)
-    if use_cache and path.exists():
-        try:
-            cached = pd.read_parquet(path).reindex(columns=FOREIGN_NET_COLS).reset_index(drop=True)
-            # file rỗng/cụt (vd bản đệm trước khi có sàn) ⇒ coi như không có, tải lại + ghi đè
-            if int((cached["foreign_net_value"].fillna(0) != 0).sum()) >= _MIN_CACHE_NONZERO:
-                return cached
-        except Exception:              # file hỏng/dở (Dropbox) ⇒ tải lại, ghi đè
-            pass
+    if use_cache and (cached := _read_day_cache(day)) is not None:
+        return cached                  # None ⇒ tải lại + ghi đè
 
     from vnstock import Market
     from vnstock_auth import ensure_api_key
@@ -122,6 +130,43 @@ def foreign_net_for_date(day: str, use_cache: bool = True) -> pd.DataFrame:
             except OSError:
                 pass
     return out
+
+
+def ticker_foreign_series(ticker: str, sessions, n: int = 20) -> tuple[list, list]:
+    """NN ròng (tỷ) của MỘT mã qua tối đa `n` phiên: `([(ngày, tỷ), …], [phiên thiếu ở giữa])`, sắp tăng.
+
+    CHỈ đọc đệm theo ngày, không gọi mạng. `sessions` = ngày các bar của CHÍNH mã (kho không có lịch
+    nghỉ lễ; mã ngừng giao dịch thì ngày đó không phải phiên 0 đồng). Phiên có đệm mà không có dòng
+    của mã = 0; phiên không có đệm hoặc ô trống = KHÔNG BIẾT, nằm ở danh sách thứ hai. Phiên chưa biết
+    ở hai đầu bị cắt (mở trang trước lượt tối; trước khi kho có đệm) ⇒ phần tử cuối là phiên mới nhất
+    có số. `([], [])` khi không biết gì trong `n` phiên cuối, hoặc bảng chưa từng có mã này (chỉ số,
+    phái sinh…)."""
+    if os.getenv(_DAY_CACHE_ENV, "1").strip() == "0":
+        return [], []
+    ticker = ticker.strip().upper()
+    days = sorted({pd.Timestamp(s).date() for s in sessions})
+    listed = False
+
+    def _net(day) -> "float | None":
+        nonlocal listed
+        board = _read_day_cache(day.isoformat())
+        if board is None:
+            return None
+        own = board.loc[board["symbol"] == ticker, "foreign_net_value"]
+        if own.empty:
+            return 0.0
+        listed = True
+        return None if pd.isna(own.iloc[0]) else float(own.iloc[0]) / 1e9
+
+    nets = {d: _net(d) for d in days[-n:]}
+    known = [d for d in nets if nets[d] is not None]
+    if not known or not listed:
+        return [], []
+    window = days[:days.index(known[-1]) + 1][-n:]
+    nets.update({d: _net(d) for d in window if d not in nets})
+    window = window[next(i for i, d in enumerate(window) if nets[d] is not None):]
+    return ([(d, nets[d]) for d in window if nets[d] is not None],
+            [d for d in window if nets[d] is None])
 
 
 def fetch_market_net(date_str: str, use_cache: bool = True) -> dict | None:

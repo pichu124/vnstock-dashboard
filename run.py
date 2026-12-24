@@ -790,6 +790,10 @@ def cmd_test(args) -> int:
             "tests/test_portfolio_panels.py",  # trang Danh mục: kế hoạch thoát, tập trung, bán
             "tests/test_holdings_note.py",    # tin tối danh mục
             "tests/test_exchange_status.py",  # cờ của Sở (connector DNSE)
+            "tests/test_holdings_feed.py",    # hạn quyền mua + nội bộ đăng ký bán (connector SSI)
+            "tests/test_holdings_lines.py",   # câu chữ hai loại tin đó
+            "tests/test_price_alerts.py",     # cảnh báo giá kiểm mỗi tối
+            "tests/test_median_breadth.py",   # cổ phiếu ở giữa + tỉ lệ mã thắng VN-Index
             "tests/test_claude_steps.py",
             "tests/test_macro.py",
             "tests/test_news_feeds.py",
@@ -1236,9 +1240,22 @@ def cmd_exchange_status(args) -> int:
     Trong pipeline: TRƯỚC `holdings-note` (tin tối đọc kết quả). No-op tới khi `--probe` đạt một lần.
     Không bao giờ trả 2. Kill-switch: VNSTOCK_EXCHANGE_STATUS=0.
     Tay: `run.py exchange-status --probe | --show | --force | --dry-run`."""
+    return _connector_step(args, "vnstock_exchange_status.py")
+
+
+def cmd_holdings_feed(args) -> int:
+    """Hạn quyền mua và người nội bộ đăng ký BÁN của mã đang giữ, một lượt SSI MCP.
+
+    Trong pipeline: TRƯỚC `holdings-note` (tin tối đọc kết quả). No-op tới khi `--probe` đạt một lần.
+    Không bao giờ trả 2. Kill-switch: VNSTOCK_HOLDINGS_FEED=0.
+    Tay: `run.py holdings-feed --probe | --show | --force | --dry-run`."""
+    return _connector_step(args, "vnstock_holdings_feed.py")
+
+
+def _connector_step(args, script: str) -> int:
+    """Chạy `script` ở tiến trình con với cờ tay người dùng chọn, không chọn thì lượt đêm (`--refresh`)."""
     flag = next((f for f in ("probe", "show", "force", "dry_run") if getattr(args, f, False)), "refresh")
-    return 1 if _run([sys.executable, str(REPO_ROOT / "vnstock_exchange_status.py"),
-                      "--" + flag.replace("_", "-")]) != 0 else 0
+    return 1 if _run([sys.executable, str(REPO_ROOT / script), "--" + flag.replace("_", "-")]) != 0 else 0
 
 
 ASSETS_MCP_STALE_H = 6
@@ -2011,6 +2028,7 @@ def _all_steps(args) -> "list[tuple[str, object]]":
         # U88: TRƯỚC brief — mục 📑 đọc kho này; lỗi ở đây chỉ làm brief ghi "chưa lấy được số".
         ("futures-foreign", cmd_futures_foreign),
         ("exchange-status", cmd_exchange_status),
+        ("holdings-feed", cmd_holdings_feed),
         ("horizons",     cmd_horizons),
         ("allocation",   cmd_allocation),
         ("test",         cmd_test),
@@ -2608,11 +2626,15 @@ def build_parser() -> argparse.ArgumentParser:
     xs = sub.add_parser("exchange-status",
                         help="Cờ của Sở cho mã đang giữ + theo dõi (DNSE MCP): lượt đêm (mặc định) / "
                              "--probe (🖥️ một lần để bật) / --show / --force / --dry-run")
-    xg = xs.add_mutually_exclusive_group()
-    xg.add_argument("--probe", action="store_true", help="gọi thử một lượt; đạt thì bật bước đêm")
-    xg.add_argument("--show", action="store_true", help="in bản mới nhất, không gọi")
-    xg.add_argument("--force", action="store_true", help="gọi dù phiên này đã kiểm")
-    xg.add_argument("--dry-run", action="store_true", help="in lệnh gọi, không gọi")
+    hf = sub.add_parser("holdings-feed",
+                        help="Hạn quyền mua + nội bộ đăng ký bán của mã đang giữ (SSI MCP): lượt đêm (mặc định) "
+                             "/ --probe (🖥️ một lần để bật) / --show / --force / --dry-run")
+    for connector in (xs, hf):
+        xg = connector.add_mutually_exclusive_group()
+        xg.add_argument("--probe", action="store_true", help="gọi thử một lượt; đạt thì bật bước đêm")
+        xg.add_argument("--show", action="store_true", help="in bản mới nhất, không gọi")
+        xg.add_argument("--force", action="store_true", help="gọi dù phiên này đã kiểm")
+        xg.add_argument("--dry-run", action="store_true", help="in lệnh gọi, không gọi")
     hn = sub.add_parser("holdings-note",
                         help="Tin tối danh mục lên Telegram: mức cắt lỗ, lệnh, tập trung, cờ của Sở")
     hn.add_argument("--dry-run", action="store_true", help="in tin, không gửi, không ghi dấu")
@@ -2741,6 +2763,7 @@ _DISPATCH = {
     "assets-mcp": cmd_assets_mcp,
     "futures-foreign": cmd_futures_foreign,
     "exchange-status": cmd_exchange_status,
+    "holdings-feed": cmd_holdings_feed,
     "holdings-note": cmd_holdings_note,
     "allocation": cmd_allocation,
     "reflection": cmd_reflection,

@@ -123,7 +123,10 @@
   Khoá trong `holdings_note.json`: `close` (phiên đã gửi) · `checked` = `{mã: ngày}`, thêm `"*"` cho mã chưa có dòng riêng (mới
   mua, mới đặt mức): dời mỗi tối đọc được kế hoạch; file cũ ghi một ngày chung thì ngày đó thành `"*"` · `basis`, `checks` (tập
   trung) · `flags`, `flags_failed` (cờ của Sở) · `stops` · `qty`, `qty_at` (số lượng từng mã của các lô đã có tới phiên nào) ·
-  `grown` = `{mã: [ngày GDKHQ, số lượng các lô mua trước ngày đó, tỉ lệ]}` · `remind` (mã còn nợ câu nhắc sửa số lượng). File cũ
+  `grown` = `{mã: [ngày GDKHQ, số lượng các lô mua trước ngày đó, tỉ lệ]}` · `remind` (mã còn nợ câu nhắc sửa số lượng) ·
+  `alerts_checked` (mốc của cảnh báo giá, cất nguyên khối, đừng đọc bên trong) · `told` (hạn quyền mua và đăng ký bán đã nói) ·
+  `feed_failed` (các phần hạn quyền mua / mã đang hỏng ĐÃ nói; phần mới hỏng thì nói thêm một dòng, file cũ ghi true/false đọc
+  là chưa nói gì). Danh mục trống vẫn gửi khi có dòng về cảnh báo giá hoặc quyền mua. File cũ
   thiếu khoá vẫn đọc được. Dòng "Vừa đổi" hay câu nhắc số lượng bị cắt vì quá 10 dòng ⇒ nền của
   khoá đó giữ như cũ (`_Ctx.undo`), tối sau nói lại; thêm dòng loại này PHẢI thêm một mục undo.
   Mức cắt app tự quy đổi: nói MỘT lần ("quy đổi từ X sang Y", khoá `stops` = `[mức gõ, ngày đặt, mức đã nói]`). Câu "Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt" chỉ khi đã so được thật, không có
@@ -136,6 +139,22 @@
   `vnstock_exchange_status` (bước `exchange-status`, trước `holdings-note`): cờ của Sở qua DNSE MCP, kèm ba mã đối chứng
   vì trường trống không phân biệt được "không có cờ" với "nguồn bỏ trường"; bật bằng `--probe`. Tạm ngưng do HNX nghỉ
   chuyển sàn xét theo NGÀY CỦA CÂU TRẢ LỜI (`as_of`), và chỉ bỏ qua cho phiên trước 28/12: từ đó còn ngưng là ngưng thật.
+  `vnstock_holdings_feed` (bước `holdings-feed`, sau `exchange-status`; bật bằng `--probe`): hạn quyền mua + người nội bộ đăng
+  ký bán qua SSI MCP, sổ `_meta/holdings_feed.json`. "ok" mà rỗng trông y như không có gì ⇒ `rights_ok`/`insider_ok` chỉ tiến
+  khi kiểm ĐỦ; trang và tin đọc qua `view()` (đưa cả sổ bán: bán từ ngày GDKHQ trở đi vẫn còn quyền), xem `error` ở đó,
+  đừng đọc khoá `error` trong file. `vnstock_holdings_lines`: câu chữ của hai loại tin này và khoá "đã nói" (hàm thuần).
+  `vnstock_price_alerts`: file `_meta/price_alerts.json` (trang Phân tích đặt, Live kiểm trong phiên) và lượt so mỗi tối theo
+  giá đóng cửa (`gather`), so bù mọi bar chưa kiểm. `not_final` = mã có thể đang mang bar dở (`failed_tickers`, sổ cách ly) ⇒
+  bar cuối coi như chưa có, mã nằm trong `uncompared`. Mức chưa rõ theo giá cũ hay mới thì `effective_stop` trả số CAO hơn:
+  mức "xuống dưới" báo ngay theo số đó; mức "lên trên" chỉ báo khi tới cả số cao, chưa tới thì nói "Chưa so được" và giữ mốc
+  để so lại, không im. Mã có cảnh báo đang chờ được tải ngày quyền như mã đang giữ (`vnstock_brief._exposure_tickers`), kể cả
+  mã vừa hết hạn chưa so xong và mã Live vừa bắn. `unchecked` = mọi mã có cảnh báo chờ mà chưa so được với CHÍNH phiên này:
+  khác rỗng thì tin không được nói "không cảnh báo giá nào bị chạm" (trừ khi chỉ VN-Index trễ một phiên: nói riêng cổ phiếu).
+  Hết hạn mà còn phiên trong hạn chưa so được thì giữ tới `_OWED_DAYS`. Live bắn lúc mức còn nghi ⇒ `checked` nhớ `before` = mốc
+  trước lần bắn, sổ biết ngày quyền thì xét lại và so bù từ mốc đó. So bù qua một cổ tức nhỏ hơn `TOL`: bar cũ có thể đã bị ghi
+  đè bằng giá trừ cổ tức, hai giá cho hai kết quả thì nói "Chưa so được". `fired_at` kết thúc `T15:00:00` là dấu của tin tối.
+  `_meta/median_breadth.json` ("cổ phiếu ở giữa", tỉ lệ mã thắng VN-Index) do bước `screener` ghi, chạy trước tin tối; giá
+  phiên chưa chốt (`prices_final`) thì không ghi phiên đó.
 - `vnstock_corp_ratio` — đọc TỈ LỆ QUYỀN từ tiêu đề sự kiện (hàm thuần).
   `adjusts_price(title)` lọc sự kiện chỉ chốt danh sách DỰ HỌP (ĐHĐCĐ, lấy ý
   kiến bằng văn bản) — chúng KHÔNG đổi giá tham chiếu, gắn ⚠️ GDKHQ cho chúng

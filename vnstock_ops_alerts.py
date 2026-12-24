@@ -160,7 +160,7 @@ def notify_note_lost(meta: Path, session: date, exc: "BaseException | None", not
             f"Vẫn lỗi thì xem: {_LAST_TRACE}"])
     text = "\n".join([
         f"⚠️ <b>Tin danh mục phiên {_dmy(session)} chưa gửi được</b> ({here})",
-        "Mức cắt lỗ của các mã đang giữ tối nay chưa được báo.", *why])
+        "Mức cắt lỗ, cảnh báo giá và hạn quyền mua tối nay chưa được báo.", *why])
     if _send(text, f"tin danh mục phiên {day} chưa gửi được"):
         try:
             _save(path, {"session": day})

@@ -6,6 +6,7 @@ import ast
 import inspect
 import sys
 import types
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -194,6 +195,7 @@ def test_create_alert_rereads_disk(tmp_path):
                                rerun=_raise_rerun, error=lambda msg: None)
     ns = {"st": st, "ALERTS_PATH": path, "_alerts": [dict(a)], "_alerts_broken": False,
           "_al_ticker": "FPT", "_al_cond": "below", "_al_target": 90.0,
+          "_al_note": "xem lại", "_al_expires": date(2099, 1, 1),
           "load_alerts": lambda: json.loads(path.read_text(encoding="utf-8")),
           "save_alerts": lambda al: path.write_text(json.dumps(al), encoding="utf-8")}
     with pytest.raises(_Rerun):
@@ -202,7 +204,8 @@ def test_create_alert_rereads_disk(tmp_path):
     on_disk = json.loads(path.read_text(encoding="utf-8"))
     assert on_disk[0] == {**a, "fired": True}
     assert {k: v for k, v in on_disk[1].items() if k != "created_at"} == {
-        "ticker": "FPT", "condition": "below", "target": 90.0, "fired": False}
+        "ticker": "FPT", "condition": "below", "target": 90.0, "fired": False,
+        "note": "xem lại", "expires": "2099-01-01"}
     assert len(on_disk) == 2
 
 
@@ -217,7 +220,8 @@ def test_create_alert_does_not_write_when_file_unreadable(tmp_path):
                                rerun=_raise_rerun, error=errors.append)
     ns = {"st": st, "ALERTS_PATH": tmp_path / "price_alerts.json", "_alerts": [],
           "_alerts_broken": False, "_al_ticker": "FPT", "_al_cond": "below",
-          "_al_target": 90.0, "load_alerts": _broken, "save_alerts": saved.append}
+          "_al_target": 90.0, "_al_note": "xem lại", "_al_expires": date(2099, 1, 1),
+          "load_alerts": _broken, "save_alerts": saved.append}
     exec(compile(ast.Module([_create_alert_block()], []), "analysis_tab.py", "exec"), ns)
     assert saved == []
     assert "price_alerts.json" in errors[0]
@@ -238,7 +242,8 @@ def test_alert_button_reports_failed_save_instead_of_rerun(tmp_path, clicked, bl
                                rerun=_raise_rerun, error=errors.append)
     ns = {"st": st, "ALERTS_PATH": tmp_path / "price_alerts.json", "_alerts": [],
           "_alerts_broken": False, "_al_ticker": "FPT", "_al_cond": "below",
-          "_al_target": 90.0, "_fired_alerts": [{"ticker": "HPG", "fired": True}],
+          "_al_target": 90.0, "_al_note": "xem lại", "_al_expires": date(2099, 1, 1),
+          "_fired_alerts": [{"ticker": "HPG", "fired": True}],
           "load_alerts": lambda: [{"ticker": "HPG", "fired": True}],
           "save_alerts": lambda al: False}
     exec(compile(ast.Module([block()], []), "analysis_tab.py", "exec"), ns)
@@ -510,8 +515,10 @@ def test_live_strip_price_and_change_colored_vs_reference(chg, token):
 
 # ── Vẽ TRỌN trang với giá kho cho trước ──────────────────────────────────────
 
-def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cached_news=()):
-    """`render_analysis_tab()` thật + chỉ báo/tín hiệu/thẻ số thật; phần đọc kho/API là giả."""
+def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cached_news=(),
+                 days=None, intraday=None):
+    """`render_analysis_tab()` thật + chỉ báo/tín hiệu/thẻ số thật; phần đọc kho/API là giả.
+    `intraday` = nến trong phiên của HÔM NAY (trang ghép thành bar cuối của chart)."""
     import dashboard.analysis_tab as tab
     from dashboard.chart_indicators import RSI_PERIOD, compute_indicators
     from dashboard.theme import TOKENS, rgba
@@ -522,9 +529,10 @@ def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cac
     st.toggle = lambda label, *a, key=None, **k: load_fund and key == "load_fund_anal"
     st.segmented_control = lambda label, options, *, key, **k: st.session_state[key]
     st.session_state["analyze_ticker"] = "FLT"
-    df = pd.DataFrame({"time": pd.bdate_range("2026-09-01", periods=len(closes)), "open": closes,
-                       "high": closes, "low": closes, "close": closes,
-                       "volume": [1_000.0] * len(closes)})
+    if days is None:
+        days = pd.bdate_range("2026-09-01", periods=len(closes))
+    df = pd.DataFrame({"time": days, "open": closes, "high": closes, "low": closes,
+                       "close": closes, "volume": [1_000.0] * len(closes)})
     m = types.ModuleType("vnstock_dashboard")
     empty = lambda *a, **k: pd.DataFrame()      # noqa: E731
     m.__dict__.update(load_source_fns(
@@ -536,7 +544,8 @@ def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cac
         ALERTS_PATH="alerts.json", WSS_AVAILABLE=False, data=None, log=None,
         FUTURES_SYMBOLS=[], INDEX_SYMBOLS=[],
         get_all_tickers=lambda: ["FLT"], load_industry_map=dict, load_alerts=list,
-        load_price_history=lambda *a, **k: df, load_intraday=empty, load_intraday_bars=empty,
+        load_price_history=lambda *a, **k: df, load_intraday_bars=empty,
+        load_intraday=empty if intraday is None else lambda *a, **k: intraday,
         list_available_bar_dates=list, render_chart=lambda d, *a, **k: drawn.append(len(d)),
         load_fundamental=lambda t: {"eps": 5_000.0, "book_value": 20_000.0, "roe": 20.0,
                                     "market_cap": 1e12, "shares_outstanding": 1e8})
@@ -550,13 +559,12 @@ def _render_page(monkeypatch, closes: list, *, load_fund=False, family=None, cac
     news = types.ModuleType("vnstock_news")
     news.news_for_ticker = lambda t: []
     news.load_news_cache = lambda: list(cached_news)
-    exch = types.ModuleType("vnstock_exchange_map")
-    exch.load_exchange_map = dict
+    monkeypatch.setattr(tab, "load_exchange_map", dict)
     for name, mod in {"streamlit": st, "vnstock_dashboard": m, "vnstock_memory": mem,
-                      "vnstock_news": news, "vnstock_exchange_map": exch}.items():
+                      "vnstock_news": news}.items():
         monkeypatch.setitem(sys.modules, name, mod)
     tab.render_analysis_tab()
-    assert drawn == [len(closes)]
+    assert drawn == [len(closes) + (intraday is not None)]
     return st
 
 
@@ -574,6 +582,13 @@ def test_page_renders_for_short_or_flat_history(monkeypatch, closes):
     band = html.split("Biên 52 tuần", 1)[1].split("</div>")[1]
     assert band.endswith(">—" if flat else ">100%"), band
     assert ("HOLD" in html and "SELL" not in html) if flat else "HOLD" in html or "BUY" in html
+
+
+def test_page_does_not_lean_on_another_test_importing_price_alerts(monkeypatch):
+    """Trang import `vnstock_price_alerts` LÚC VẼ: giả cả module sàn thì chạy riêng một test (hay
+    `--lf`) nổ ImportError không dính gì tới lỗi thật."""
+    monkeypatch.delitem(sys.modules, "vnstock_price_alerts", raising=False)
+    _render_page(monkeypatch, [20.0, 21.0])
 
 
 @pytest.mark.parametrize("load_fund", [False, True])
@@ -602,3 +617,104 @@ def test_hints_name_pages_that_exist(monkeypatch, family, cached_news):
     for h in hints:
         named = re.findall(r"trang \*\*(.+?)\*\*", h)
         assert named and set(named) <= titles, h
+
+
+# ── Khối ngoại từng mã: một dòng chữ nhỏ + đường cộng dồn dưới chart giá ─────────────
+
+def _nn(*vals, start="2026-12-01"):
+    """(rows, missing) từ dãy tỷ đồng; None = phiên không có đệm."""
+    days = [d.date() for d in pd.bdate_range(start, periods=len(vals))]
+    return ([(d, v) for d, v in zip(days, vals) if v is not None],
+            [d for d, v in zip(days, vals) if v is None])
+
+
+@pytest.mark.parametrize("vals, want", [
+    ((5.0, -100.0, -200.0, -117.0),
+     "Khối ngoại đến phiên 04/12: bán ròng 3 phiên liền, 4 phiên −412.0 tỷ"),
+    ((-5.0, 1000.0, 234.5), "Khối ngoại đến phiên 03/12: mua ròng 2 phiên liền, 3 phiên +1,229.5 tỷ"),
+    ((5.0, None, None, -2.0, -3.0),
+     "Khối ngoại đến phiên 07/12: bán ròng 2 phiên liền, 5 phiên 0.0 tỷ (thiếu dữ liệu 2 phiên)"),
+    # phiên không có đệm làm ĐỨT chuỗi: -9 trước đó không được đếm vào "phiên liền"
+    ((-9.0, None, -2.0),
+     "Khối ngoại đến phiên 03/12: bán ròng phiên gần nhất, 3 phiên −11.0 tỷ (thiếu dữ liệu 1 phiên)"),
+    ((-9.0, 0.0, -2.0), "Khối ngoại đến phiên 03/12: bán ròng phiên gần nhất, 3 phiên −11.0 tỷ"),
+    ((-9.0, 0.0), "Khối ngoại đến phiên 02/12: phiên gần nhất không mua bán ròng, 2 phiên −9.0 tỷ"),
+])
+def test_foreign_flow_line_streak_and_total(vals, want):
+    from dashboard.analysis_tab import foreign_flow_line
+    assert foreign_flow_line(*_nn(*vals)) == want
+
+
+@pytest.fixture
+def nn_cache(tmp_path, monkeypatch):
+    """`put({ngày: NN ròng FLT (tỷ)})` ghi file đệm thật mà lượt tối để lại, 300 mã mỗi phiên."""
+    import vnstock_foreign_flow as ff
+    monkeypatch.setenv("VNSTOCK_NN_SCREENER_CACHE", "1")
+    monkeypatch.setattr(ff, "_DAY_CACHE_DIR", tmp_path)
+    monkeypatch.chdir(tmp_path)                      # trang ghi static/today_bars theo thư mục chạy
+
+    def put(nets):
+        for day, net in nets.items():
+            pd.DataFrame({"symbol": ["FLT", *(f"M{i:03d}" for i in range(300))],
+                          "foreign_net_value": [net * 1e9] + [1e8] * 300, "foreign_net_volume": 1
+                          }).to_parquet(tmp_path / f"{day:%Y-%m-%d}.parquet", index=False)
+    return put
+
+
+def test_page_dates_foreign_flow_during_the_session(monkeypatch, nn_cache):
+    """Trong phiên: chart đã có bar hôm nay, khối ngoại mới tới phiên trước ⇒ phải nói tới phiên nào."""
+    today = pd.Timestamp(date.today())
+    days = pd.bdate_range(end=today - pd.Timedelta(days=1), periods=10)
+    nn_cache(dict.fromkeys(days, -1.0))
+    bar = pd.DataFrame({"time": [today + pd.Timedelta(hours=10)], "open": 21.0, "high": 21.0,
+                        "low": 21.0, "close": 21.0, "volume": 1_000.0})
+    said = _said(_render_page(monkeypatch, [20.0 + i % 3 for i in range(10)], days=days, intraday=bar),
+                 "caption")
+    assert f"→ {today:%d/%m/%Y} (11 bars)" in said
+    assert f"Khối ngoại đến phiên {days[-1]:%d/%m}: bán ròng 10 phiên liền, 10 phiên −10.0 tỷ" in said
+
+
+def test_page_dates_foreign_flow_of_a_ticker_whose_bars_stopped(monkeypatch, nn_cache):
+    """Mã bị cách ly: bar dừng 14/09, sau đó khối ngoại quay sang mua mà trang không thấy. Chuỗi bán
+    10 phiên là chuyện của 14/09, không được đọc thành chuyện hôm nay."""
+    days = pd.bdate_range(end="2026-09-14", periods=10)
+    nn_cache({**dict.fromkeys(days, -1.0),
+              **dict.fromkeys(pd.bdate_range("2026-09-15", "2026-09-30"), 50.0)})
+    said = _said(_render_page(monkeypatch, [20.0 + i % 3 for i in range(10)], days=days), "caption")
+    assert "Khối ngoại đến phiên 14/09: bán ròng 10 phiên liền, 10 phiên −10.0 tỷ" in said
+
+
+def test_page_draws_foreign_flow_under_the_chart(monkeypatch):
+    import vnstock_foreign_flow as ff
+    asked = {}
+
+    def _series(ticker, sessions, n=20):
+        asked.update(ticker=ticker, sessions=[pd.Timestamp(s).date() for s in sessions])
+        days = asked["sessions"]
+        return [(days[0], -10.0), (days[1], 4.0), (days[3], -6.0)], [days[2]]
+
+    monkeypatch.setattr(ff, "ticker_foreign_series", _series)
+    st = _render_page(monkeypatch, [20.0, 21.0, 22.0, 23.0])
+    assert asked == {"ticker": "FLT",
+                     "sessions": [d.date() for d in pd.bdate_range("2026-09-01", periods=4)]}
+    assert ("Khối ngoại đến phiên 04/09: bán ròng phiên gần nhất, 4 phiên −12.0 tỷ (thiếu dữ liệu 1 phiên)"
+            in _said(st, "caption"))
+    line = st.line_chart.call_args.args[0]
+    assert [None if pd.isna(v) else v for v in line] == [-10.0, -6.0, None, -12.0]   # hở ở phiên thiếu
+    assert list(line.index) == list(pd.bdate_range("2026-09-01", periods=4))
+
+
+def test_page_is_silent_without_foreign_data(monkeypatch):
+    import vnstock_foreign_flow as ff
+    monkeypatch.setattr(ff, "ticker_foreign_series", lambda *a, **k: ([], []))
+    st = _render_page(monkeypatch, [20.0, 21.0])
+    assert "Khối ngoại" not in _said(st, "caption") and not st.line_chart.called
+
+
+@pytest.mark.parametrize("vals", [(-3.0,), (0.0, 0.0, 0.0)])
+def test_page_skips_a_line_with_nothing_to_show(monkeypatch, vals):
+    """Một điểm hay toàn số 0 thì câu chữ đã đủ, đường phẳng chỉ là rác."""
+    import vnstock_foreign_flow as ff
+    monkeypatch.setattr(ff, "ticker_foreign_series", lambda *a, **k: _nn(*vals))
+    st = _render_page(monkeypatch, [20.0, 21.0, 22.0])
+    assert "Khối ngoại" in _said(st, "caption") and not st.line_chart.called

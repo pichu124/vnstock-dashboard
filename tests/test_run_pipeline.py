@@ -2,6 +2,7 @@
 bỏ ĐÚNG sync+validate, giữ nguyên thứ tự phần còn lại."""
 from __future__ import annotations
 
+import os
 import sys
 from datetime import datetime as _dt
 from types import SimpleNamespace
@@ -22,9 +23,38 @@ def test_all_steps_no_sync_drops_sync_and_validate_only():
     # phần còn lại giữ NGUYÊN thứ tự pipeline đêm (train SAU audit — rec vừa
     # đóng thì strategy health mới có số; TRƯỚC reflection)
     assert names == ["screener", "news", "foreign-flow", "macro", "gold", "assets",
-                     "futures-foreign", "exchange-status", "horizons", "allocation", "test",
+                     "futures-foreign", "exchange-status", "holdings-feed", "horizons", "allocation", "test",
                      "holdings-note", "audit", "train",
                      "reflection", "doctor", "brief", "mcp-enrich", "assets-mcp"]
+
+
+def test_holdings_note_runs_after_everything_it_reads():
+    """Tin tối đọc `_meta/median_breadth.json` (bước screener ghi), cờ của Sở và hạn quyền mua."""
+    names = [n for n, _ in runpy._all_steps(SimpleNamespace())]
+    for step in ("screener", "exchange-status", "holdings-feed"):
+        assert names.index(step) < names.index("holdings-note"), step
+
+
+def test_holdings_feed_step_passes_the_flag_and_never_hard_fails(monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(runpy, "_run", lambda cmd: seen.append(cmd[1:]) or 2)
+    for argv in ([], ["--probe"], ["--show"], ["--force"], ["--dry-run"]):
+        args = runpy.build_parser().parse_args(["holdings-feed", *argv])
+        assert runpy._DISPATCH[args.subcommand](args) == 1          # hỏng cũng không dừng pipeline
+    assert all(script.endswith("vnstock_holdings_feed.py") for script, _ in seen)
+    assert [flag for _, flag in seen] == ["--refresh", "--probe", "--show", "--force", "--dry-run"]
+
+
+def test_steps_that_call_out_are_off_in_every_test():
+    """Test chạy `cmd_all` thật không được gửi tin danh mục hay gọi connector."""
+    for env in ("VNSTOCK_HOLDINGS_NOTE", "VNSTOCK_EXCHANGE_STATUS", "VNSTOCK_HOLDINGS_FEED"):
+        assert os.environ[env] == "0"
+
+
+def test_the_new_test_files_run_in_the_fast_list():
+    src = (runpy.REPO_ROOT / "run.py").read_text(encoding="utf-8")
+    for f in ("holdings_feed", "holdings_lines", "price_alerts", "median_breadth"):
+        assert f'"tests/test_{f}.py"' in src
 
 
 def test_all_steps_no_sync_no_news():

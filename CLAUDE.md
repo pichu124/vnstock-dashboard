@@ -106,7 +106,7 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   `vnstock_news_feeds` + `vnstock_sentiment`; cảnh báo mỗi giờ `vnstock_news_alert.py` (chạy ở
   ĐÚNG MỘT máy). **Chiến lược**: `vnstock_strategy` (AST sandbox), `vnstock_train`. **Bộ nhớ
   brief**: `vnstock_memory` (SQLite). **Gửi**: `vnstock_telegram`.
-- **Danh mục**: lõi `vnstock_holdings`, tin tối `vnstock_holdings_note` (riêng, không AI), cờ Sở `vnstock_exchange_status` (U91).
+- **Danh mục**: lõi `vnstock_holdings`, tin tối `vnstock_holdings_note` (riêng, không AI), cờ Sở `vnstock_exchange_status`, quyền mua + nội bộ `vnstock_holdings_feed`, cảnh báo giá `vnstock_price_alerts` (U91–U92).
 - **Đa tài sản** `vnstock_assets*` · **phái sinh NN** `vnstock_futures_foreign*` · **connector
   MCP chạy bóng** `vnstock_mcp_enrich.py` · **thước đo kỹ thuật** `vnstock_ta_score*`,
   `vnstock_indicators`.

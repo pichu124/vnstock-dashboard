@@ -82,7 +82,7 @@ def _warehouse(root, last_by_ticker):
 def test_runner_treats_halted_hnx_names_as_a_halt_and_keeps_baselines_like_for_like(tmp_path):
     import vnstock_runner as vr
     _warehouse(tmp_path, {"HPG": D24, "FPT": D24, "VCB": D24, "SHS": D23, "PVS": D23, "VPB": D23})
-    out = vr.build_market_overview(str(tmp_path))
+    out = vr.build_market_overview(str(tmp_path), today=D25)
     assert out["data_date"] == "2026-12-24"
     assert [m["ticker"] for m in out["gtgd_missing_heavy"]] == ["VPB"]      # mã HOSE thiếu thật
     assert out["gtgd_halted_hnx"] == 2
@@ -96,7 +96,7 @@ def test_runner_still_reports_an_hnx_gap_before_the_halt(tmp_path):
     import vnstock_runner as vr
     d22 = date(2026, 12, 22)
     _warehouse(tmp_path, {"HPG": D23, "FPT": D23, "SHS": d22})
-    out = vr.build_market_overview(str(tmp_path))
+    out = vr.build_market_overview(str(tmp_path), today=D25)
     assert [m["ticker"] for m in out["gtgd_missing_heavy"]] == ["SHS"]
     assert out["gtgd_halted_hnx"] == 0
 

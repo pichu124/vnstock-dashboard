@@ -1655,8 +1655,14 @@ def _open_rec_tickers() -> list[str]:
 def _exposure_tickers() -> list[str]:
     """Mã đang PHƠI NHIỄM để cache sự kiện phủ tới: danh mục (`_meta/
     portfolio.json`, theo kill-switch VNSTOCK_BRIEF_PORTFOLIO) ∪ MỌI lệnh mở
-    (kể cả lệnh bị ẩn khỏi footer — reconcile vẫn chấm chúng, U74). Best-effort."""
+    (kể cả lệnh bị ẩn khỏi footer — reconcile vẫn chấm chúng, U74) ∪ mã có cảnh
+    báo giá đang chờ (tin tối quy đổi mức báo qua ngày quyền). Best-effort."""
     out = set(_open_rec_tickers())
+    try:
+        from vnstock_price_alerts import pending_tickers
+        out |= set(pending_tickers(Path(__file__).parent / "data_warehouse"))
+    except Exception:
+        pass
     if os.environ.get("VNSTOCK_BRIEF_PORTFOLIO", "1") != "0":
         try:
             raw = json.loads((Path(__file__).parent / "data_warehouse" / "_meta"

@@ -1700,6 +1700,8 @@ _DANGEROUS_SWITCHES = {
                              "cũng không ai báo",
     "VNSTOCK_EXCHANGE_STATUS": "thôi kiểm cờ của Sở cho mã đang giữ — tin tối "
                                "và trang Danh mục không nhắc tới cờ nữa",
+    "VNSTOCK_HOLDINGS_FEED": "thôi kiểm hạn quyền mua và người nội bộ đăng ký bán — "
+                             "quyền sắp hết hạn cũng không ai nhắc",
     "VNSTOCK_BRIEF_AUTO_REFRESH": "brief thôi tự làm mới độ rộng thị trường "
                                   "→ có thể báo số giữa phiên",
     "VNSTOCK_BRIEF_AUTO_RECONCILE": "thôi tự đóng lệnh quá hạn → sổ lệnh đầy "

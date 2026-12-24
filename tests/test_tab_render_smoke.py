@@ -911,3 +911,23 @@ def test_market_tab_warns_when_sector_nn_is_missing_sessions(render_env, monkeyp
     _load("dashboard.market_tab").render_market_tab()
     warns = [str(c.args[0]) for c in render_env.warning.call_args_list if c.args]
     assert any("8/20 phiên" in w for w in warns), warns
+
+
+def test_market_tab_shows_the_median_stock_of_the_breadth_session(render_env, monkeypatch, tmp_path):
+    """Dòng "cổ phiếu ở giữa" đọc file chuỗi theo ĐÚNG phiên của khối độ rộng; phiên khác ⇒ không hiện."""
+    import json
+    meta = tmp_path / "data_warehouse" / "_meta"
+    meta.mkdir(parents=True)
+    (meta / "median_breadth.json").write_text(json.dumps({"2026-12-28": {
+        "median_pct": -0.4, "beat_index_pct": 31.0, "vnindex_pct": 0.6, "n": 690}}))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setitem(sys.modules, "vnstock_dashboard", _stub_dashboard(_sector_df(), _index_df()))
+    want = "Cổ phiếu ở giữa −0.4%, 31% số mã HOSE thắng VN-Index."
+    for day, shown in (("2026-12-28", True), ("2026-12-29", False)):
+        render_env.session_state.update(_mkt_ticker_data=_ticker_df(),
+                                        _mkt_breadth={**_BREADTH, "session_date": day})
+        render_env.caption.reset_mock()
+        _load("dashboard.market_tab").render_market_tab()
+        said = [str(c.args[0]) for c in render_env.caption.call_args_list if c.args]
+        assert (want in said) is shown, (day, said)
+        assert any("ở giữa" in s for s in said) is shown

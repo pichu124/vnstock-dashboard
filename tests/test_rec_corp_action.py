@@ -401,6 +401,30 @@ def test_maybe_refresh_events_covers_open_rec_tickers(monkeypatch, tmp_path):
     assert {"HDA", "DRI"} <= set(captured["tickers"])
 
 
+@pytest.mark.parametrize("portfolio_switch", ["1", "0"])
+def test_exposure_covers_pending_price_alerts_and_survives_a_broken_alert_file(monkeypatch, tmp_path,
+                                                                                portfolio_switch):
+    """Không biết ngày quyền của mã có cảnh báo giá thì mức báo của nó sai. Tắt mục danh mục trong brief
+    không được tắt theo phần này."""
+    import vnstock_brief as vb
+    import vnstock_price_alerts as pa
+    meta = tmp_path / "data_warehouse" / "_meta"
+    meta.mkdir(parents=True)
+    for t in ("GMD", "SSI"):
+        (tmp_path / "data_warehouse" / "prices" / f"ticker={t}").mkdir(parents=True)
+    monkeypatch.setattr(vb, "__file__", str(tmp_path / "vnstock_brief.py"))
+    monkeypatch.setattr(vb, "_open_rec_tickers", lambda: ["HDA"])
+    monkeypatch.setattr(pa, "_READ_PAUSE", 0)
+    monkeypatch.setenv("VNSTOCK_BRIEF_PORTFOLIO", portfolio_switch)
+    (meta / "portfolio.json").write_text('[{"ticker": "FPT"}]', encoding="utf-8")
+    held = {"1": ["FPT"], "0": []}[portfolio_switch]
+    alert = {"condition": "below", "target": 70000.0, "fired": False, "expires": "2099-01-01"}
+    pa.save(meta / "price_alerts.json", [{**alert, "ticker": "GMD"}, {**alert, "ticker": "SSI", "fired": True}])
+    assert vb._exposure_tickers() == sorted([*held, "GMD", "HDA"])
+    (meta / "price_alerts.json").write_text("{hỏng", encoding="utf-8")
+    assert vb._exposure_tickers() == sorted([*held, "HDA"])
+
+
 def test_open_rec_tickers_never_creates_the_db(monkeypatch, tmp_path):
     import vnstock_brief as vb
     import vnstock_memory as vm

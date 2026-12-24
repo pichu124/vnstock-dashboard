@@ -28,7 +28,7 @@ warnings.filterwarnings("ignore")
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 from vnstock_auth import keep_schema_warnings
-from vnstock_exchange_map import HNX_MOVED, hnx_halted
+from vnstock_exchange_map import HNX_MOVE_DATE, HNX_MOVED, hnx_halted, load_exchange_map
 keep_schema_warnings()      # bảng thế hệ 6 khác thế hệ 5 vẫn phải hiện cảnh báo
 from vnstock_screener import MarketScreener, PRESETS, stale_lag, stale_limit
 from vnstock_indicators import rsi_default, trend_ma
@@ -167,6 +167,7 @@ def save_results(output: dict, warehouse: str = "data_warehouse"):
 # ══════════════════════════════════════════════════════════════════════════════
 
 MARKET_OVERVIEW_FILE = "market_overview.json"
+MEDIAN_FILE = "median_breadth.json"
 
 
 def _normalize_prices(df):
@@ -317,6 +318,76 @@ def session_breadth(series: list, day) -> dict:
     }
 
 
+# ── Cổ phiếu ở giữa · tỉ lệ mã thắng VN-Index ────────────────────────────────
+# Chỉ từ 28/12/2026: trước đó mã HNX chưa nằm trên HOSE, rổ khác nên không nối thành một chuỗi.
+MEDIAN_SINCE = HNX_MOVE_DATE
+_MEDIAN_RECOMPUTE = 3      # VNINDEX về trễ ~1 phiên ⇒ mỗi lượt tính lại 3 phiên để điền bù
+
+
+def median_breadth(bars: dict, hose: set, day, vnindex_pct: "float | None") -> "dict | None":
+    """Trung vị % đổi giá phiên `day` và % số mã tăng hơn VN-Index, trên mã trong `hose` có bar
+    phiên đó. `bars` = {mã: (ngày datetime64[D] sắp tăng, close)}. None = không mã nào đo được;
+    `vnindex_pct` None ⇒ `beat_index_pct` None (không đoán).
+
+    So với bar LIỀN TRƯỚC CỦA CHÍNH MÃ: 28/12 mã HNX cũ so với 23/12, đúng giá tham chiếu. Mã
+    có GDKHQ đúng phiên vẫn đúng: cập nhật ghi lại cả bar liền trước theo giá đã điều chỉnh, còn
+    mã lệch cơ sở bị cách ly thì chưa có bar phiên nên đứng ngoài."""
+    import numpy as np
+    chg = []
+    for tk, (t, c) in bars.items():
+        i = int(np.searchsorted(t, np.datetime64(day)))
+        if tk in hose and 0 < i < len(t) and t[i] == np.datetime64(day) and c[i - 1] > 0 and c[i] > 0:
+            chg.append((c[i] / c[i - 1] - 1) * 100)
+    if not chg:
+        return None
+    known = vnindex_pct is not None
+    return {"median_pct": round(float(np.median(chg)), 2),
+            "beat_index_pct": (round(sum(x > vnindex_pct + 1e-9 for x in chg) / len(chg) * 100, 1)
+                               if known else None),      # 1e-9: sai số chia, bằng nhau không phải thắng
+            "vnindex_pct": round(vnindex_pct, 2) if known else None,
+            "n": len(chg)}
+
+
+def _recent_medians(series: list, bars: dict, hose: set, index: dict) -> dict:
+    """{phiên ISO: `median_breadth`} của `_MEDIAN_RECOMPUTE` phiên mới nhất từ `MEDIAN_SINCE`.
+    `index` = {ngày: VN-Index}: thiếu bar phiên này HAY phiên liền trước ⇒ chưa có % chỉ số."""
+    import numpy as np
+    days, dates = [], [(t,) for t, *_ in series]
+    while len(days) <= _MEDIAN_RECOMPUTE and (d := breadth_session(dates)) is not None:
+        days.append(d)
+        dates = [(t[t < np.datetime64(d)],) for t, in dates]
+    out = {}
+    for day, prev in zip(days, days[1:]):
+        if day < MEDIAN_SINCE:
+            break
+        a, b = index.get(day, 0), index.get(prev, 0)
+        if rec := median_breadth(bars, hose, day, (a / b - 1) * 100 if a > 0 and b > 0 else None):
+            out[day.isoformat()] = rec
+    return out
+
+
+def median_breadth_line(warehouse, session) -> "str | None":
+    """Câu "Cổ phiếu ở giữa …" của ĐÚNG phiên `session` (date hay ISO) từ `_meta/median_breadth.json`;
+    None khi chưa có số phiên đó hay không đọc được file. Trang Tổng quan và tin tối cùng gọi.
+
+    VN-Index về trễ ~1 phiên nên tỉ lệ thắng của phiên mới nhất gần như tối nào cũng chưa có ⇒ in
+    tỉ lệ của phiên gần nhất TRƯỚC đó đã có số, kèm ngày."""
+    day = str(session)[:10]
+    try:
+        series = json.loads((Path(warehouse) / "_meta" / MEDIAN_FILE).read_text(encoding="utf-8"))
+        pct = round(float(series[day]["median_pct"]), 1)
+        known = {d: r["beat_index_pct"] for d, r in series.items()
+                 if d <= day and r and r["beat_index_pct"] is not None}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    mid = "Cổ phiếu ở giữa " + (f"{pct:+.1f}%" if pct else "0.0%").replace("-", "−")
+    if not known:
+        return f"{mid} (VN-Index chưa có số)."
+    last = max(known)
+    when = "," if last == day else f"; phiên {last[8:]}/{last[5:7]}:"
+    return f"{mid}{when} {known[last]:.0f}% số mã HOSE thắng VN-Index."
+
+
 # 3M = 60 phiên (như Net BS "3m" = tail(60)). Feed NN chỉ kéo ~20 phiên nên
 # cửa sổ 90 ngày phủ ĐÚNG dữ liệu của 30 ngày: "NN 3M" từng bằng hệt "NN 1M" và
 # analyzer đọc thành xu hướng (cờ "NN ACCUMULATING: pace 1M nhanh hơn avg 3M").
@@ -375,13 +446,14 @@ def nn_window_gaps(nn_df: "pd.DataFrame | None", cov: "dict | None") -> "dict | 
 
 
 def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
-                          fetch_net_bs=None) -> dict:
+                          fetch_net_bs=None, today: "date | None" = None) -> dict:
     """Sector metrics + breadth + GTGD từ kho parquet → dict của market_overview.json.
 
     KHÔNG gọi mạng, KHÔNG ghi file — dashboard (Tầng 2) gọi thẳng khi file runner
     ghi đã cũ. Dữ liệu ngoài kho do bên gọi đưa vào, thiếu thì cột tương ứng None:
       fetch_nn()             → DataFrame [symbol, date, net_value (VND)]
       fetch_net_bs(tickers)  → {mã: {"1w", "1m", "3m", "6m"}} (triệu cp)
+    `today` = ngày làm mốc cửa sổ 400 ngày giá; bỏ trống = hôm nay.
     """
     import numpy as np
     import pyarrow.parquet as pq
@@ -425,7 +497,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         console.log(f"  [dim]freefloat_map not loaded: {_ff_err}[/dim]")
 
     from datetime import date, timedelta
-    cutoff = pd.Timestamp(date.today() - timedelta(days=400))
+    cutoff = pd.Timestamp((today or date.today()) - timedelta(days=400))
 
     # Tập mã đầu tư được (PTKT §16): lịch phiên VNINDEX như screener; chưa có ⇒ không tính được.
     from vnstock_breadth_universe import breadth_fields, investable_mask
@@ -442,6 +514,9 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
     b_total = b_ma200 = 0
     b_inv = b_inv_ma200 = 0
     _series: list[tuple] = []         # (ngày, close, rsi, high, low) từng mã → `session_breadth`
+    # Mọi phiên được ghi đều ≥ MEDIAN_SINCE nên một bản đồ sàn dùng chung cho cả mấy phiên.
+    _hose = {t for t, ex in load_exchange_map(Path(warehouse), on=MEDIAN_SINCE).items() if ex == "HOSE"}
+    _hose_bars: dict = {}             # {mã HOSE: (ngày, close)} → `median_breadth`
     _gtgd_day_rows: list[tuple] = []  # (bar_date, giá×KLGD tỷ) → tổng GTGD phiên mới nhất
     _gtgd_by_ticker: dict = {}        # ticker → {date: giá×KLGD tỷ} 22 bar cuối (#18)
     _max_data_date = None  # latest stock bar date actually used (breadth data date)
@@ -451,7 +526,8 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
 
     for td in ticker_dirs:
         ticker = td.name.split("=")[1]
-        if len(ticker) > 5 or not ticker.isalpha():
+        # Mã có chữ số (L14, VC3…) chỉ vào `_hose_bars`; các số độ rộng cũ giữ nguyên tập mã.
+        if len(ticker) > 5 or not (ticker.isalpha() or ticker in _hose):
             continue
         try:
             frames = []
@@ -468,6 +544,11 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
             df["time"] = pd.to_datetime(df["time"])
             df = df.drop_duplicates("time", keep="last").sort_values("time")
             df = _normalize_prices(df)      # cả 3 năm đã đọc: mốc đơn vị không phụ thuộc cửa sổ
+            if ticker in _hose:
+                _hose_bars[ticker] = (df["time"].to_numpy().astype("datetime64[D]"),
+                                      df["close"].to_numpy(dtype=float))
+            if not ticker.isalpha():
+                continue
             df_full = df
             df = df[df["time"] >= cutoff]
             if len(df) < 5:
@@ -586,6 +667,11 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
             **breadth_fields(b_total, b_ma200, b_inv, b_inv_ma200),
             **session_breadth(_series, session),
         }
+        if session >= MEDIAN_SINCE:
+            from vnstock_horizons_state import load_vnindex
+            if medians := _recent_medians(_series, _hose_bars, _hose,
+                                          dict(zip(*load_vnindex(Path(warehouse))))):
+                breadth["median_by_date"] = medians
 
     if not rows:
         return {"sectors": [], "breadth": breadth, "tickers": []}
@@ -1052,6 +1138,34 @@ def save_market_overview(data: dict, warehouse: str = "data_warehouse"):
     return out_path
 
 
+def save_median_breadth(overview: dict, warehouse: str = "data_warehouse",
+                        now: "datetime | None" = None) -> "Path | None":
+    """Gộp `breadth["median_by_date"]` vào `_meta/median_breadth.json`, ghi đè cùng ngày. CHỈ lệnh
+    runner gọi: mở trang không được ghi vào kho dùng chung. Phiên chưa đóng cửa, hoặc giá phiên chưa
+    chốt (`prices_final`, cùng cửa với tin tối) thì bỏ: số nửa ngày sẽ bị đọc thành số đóng cửa. Tối
+    không đọc được VNINDEX ⇒ phiên đã có tỉ lệ thắng giữ nguyên bản ghi cũ: rời cửa sổ tính lại rồi
+    thì không lượt nào điền nữa. File JSON hỏng ⇒ dời sang `.corrupt` rồi ghi mới; file đang bị khoá
+    ⇒ ném OSError, không ghi đè (lượt sau tính lại đủ các phiên gần nhất)."""
+    from vnstock_parquet_io import write_json_atomic
+    from vnstock_rollup import prices_final, session_covered_at
+    closed = session_covered_at(now or datetime.now()).isoformat()
+    new = {d: r for d, r in ((overview.get("breadth") or {}).get("median_by_date") or {}).items()
+           if d <= closed and prices_final(warehouse, date.fromisoformat(d))}
+    if not new:
+        return None
+    path = Path(warehouse) / "_meta" / MEDIAN_FILE
+    old = {}
+    if path.exists():
+        try:
+            old = dict(json.loads(path.read_text(encoding="utf-8")))
+        except (ValueError, TypeError):
+            os.replace(path, path.with_name(path.name + ".corrupt"))
+    keep = {d: old[d] for d, r in new.items() if r["beat_index_pct"] is None
+            and (old.get(d) or {}).get("beat_index_pct") is not None}
+    write_json_atomic(dict(sorted({**old, **new, **keep}.items())), path)
+    return path
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="VnStock Screener Runner")
     parser.add_argument("--warehouse", default="data_warehouse")
@@ -1080,6 +1194,10 @@ if __name__ == "__main__":
         mkt_data = compute_market_overview(warehouse=args.warehouse)
         if mkt_data and mkt_data.get("sectors"):
             save_market_overview(mkt_data, warehouse=args.warehouse)
+            try:
+                save_median_breadth(mkt_data, warehouse=args.warehouse)
+            except OSError as _med_err:
+                console.print(f"  [yellow]⚠ {MEDIAN_FILE} chưa ghi: {_med_err}[/yellow]")
             console.print(
                 f"  [dim]Sectors: {len(mkt_data['sectors'])} | "
                 f"Breadth: {mkt_data['breadth'].get('total', 0)} mã | "

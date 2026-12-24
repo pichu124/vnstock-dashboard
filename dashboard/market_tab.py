@@ -560,6 +560,10 @@ def render_market_tab() -> None:
             st.caption(f"RSI: 🟢{breadth['rsi_oversold_pct']:.0f}% · ⚪{rsi_neutral:.0f}% · 🔴{breadth['rsi_overbought_pct']:.0f}%")
             st.progress(min(rsi_neutral / 100, 1.0))
 
+        from vnstock_runner import median_breadth_line
+        if _mid := median_breadth_line("data_warehouse", breadth.get("session_date")):
+            st.caption(_mid)
+
         st.divider()
 
     # ── Brief 3 khung (P1b-6, #24): badge trung hạn + ngắn hạn — try RIÊNG ──

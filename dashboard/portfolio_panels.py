@@ -1,4 +1,5 @@
-"""Các khối của trang Danh mục quanh bảng vị thế: kế hoạch thoát, kiểm tra tập trung, bán, đã bán.
+"""Các khối của trang Danh mục quanh bảng vị thế: kế hoạch thoát, quyền mua và người nội bộ đăng ký bán,
+kiểm tra tập trung, bán, đã bán.
 
 Mọi luật nằm ở `vnstock_holdings` (tin tối dùng chung); file này chỉ đọc một lần mỗi lượt vẽ
 (`load_book`), bày ra và ghi khi bấm nút. Nút ghi dùng `on_click`: callback chạy TRƯỚC lượt vẽ kế
@@ -20,9 +21,11 @@ from pathlib import Path
 import vnstock_events
 import vnstock_exchange_status
 import vnstock_holdings as h
+import vnstock_holdings_feed as feed
 from dashboard import ui
 from dashboard.theme import TOKENS as _T
 from vnstock_corp_ratio import event_kind
+from vnstock_holdings_lines import _who
 
 _CASH_LABEL = "Tiền mặt (triệu)"
 _REPLACE_LABEL = "Thay kế hoạch đang có"
@@ -465,6 +468,46 @@ def _drop_plan(st, book: Book, ticker: str) -> None:
     _say(st, "plan", "success", f"Đã bỏ kế hoạch của {ticker}.")
 
 
+# ── Quyền mua, người nội bộ đăng ký bán ─────────────────────────────────────
+
+def _rights_and_insiders(st, book: Book) -> None:
+    """Còn hạn hay không xét theo HÔM NAY; đã kiểm hay chưa xét theo phiên đem so như cờ của Sở. Cột quan trọng
+    đứng trước vì điện thoại chỉ thấy ba cột đầu."""
+    got, today = feed.view(book.warehouse, book.positions, book.sales or [], book.session), book.now.date()
+    if not got["active"]:
+        if book.positions:
+            st.caption("Hạn quyền mua và người nội bộ đăng ký bán "
+                       + (feed.NOT_ON if feed.enabled() else f"đang tắt ({feed.ENV_SWITCH}=0)") + ".")
+        return
+    if rights := [r for r in got["rights"] if r["sub_end"] >= today.isoformat()]:
+        ui.section("Quyền mua còn hạn")
+        _table(st, [_right_row(r, today) for r in rights])
+        st.caption("Không làm gì là mất quyền. Công ty chứng khoán thường khoá sớm hơn 1–2 ngày, hỏi lại hạn "
+                   "của họ.")
+    if insiders := [r for r in got["insiders"] if r["to"] >= today.isoformat()]:
+        ui.section("Người nội bộ đăng ký bán")
+        _table(st, [{"Mã": r["symbol"], "Người đăng ký bán": _who(r), "Số lượng (cp)": f"{r['quantity']:,}",
+                     "Từ ngày": _dmy(r["from"]), "Đến ngày": _dmy(r["to"]), "Công bố": _dmy(r["public_date"])}
+                    for r in sorted(insiders, key=lambda r: r["to"])],
+               row_height=66, column_config={"Người đăng ký bán": st.column_config.Column(width=280)})
+    if got["error"]:
+        st.warning(f"{_cap(got['error'])}. Quyền mua và người nội bộ đăng ký bán ở trang này có thể thiếu.")
+    if got["skipped"]:
+        st.caption(f"Chưa hỏi người nội bộ đăng ký bán của {', '.join(got['skipped'])}: mỗi tối chỉ hỏi được "
+                   f"{feed.MAX_TICKERS} mã.")
+    if book.sales is None:
+        st.caption("Không đọc được sổ bán: quyền mua của cổ phiếu đã bán có thể thiếu ở đây.")
+
+
+def _right_row(r: dict, today: date) -> dict:
+    # 100 cp với tỉ lệ 1:0.29 là 28.999999999999996 theo số thực dấu phẩy động, không phải 28 cp
+    buy, end = int(r["shares"] * r["ratio_earn"] / r["ratio_own"] + 1e-6), r["transfer_end"]
+    sell_by = "chưa rõ" if not end else _dmy(end) if end >= today.isoformat() else f"đã hết ({_dmy(end)})"
+    return {"Mã": r["symbol"], "Hạn đăng ký": _dmy(r["sub_end"]), "Hạn bán quyền": sell_by,
+            "Số tiền cần (đồng)": f"{buy * r['price']:,.0f}", "Số cp được mua": f"{buy:,}",
+            "Giá mua (đồng)": f"{r['price']:,.0f}", "Tỉ lệ": f"{r['ratio_own']:,g}:{r['ratio_earn']:,g}"}
+
+
 # ── Kiểm tra tập trung + ngưỡng ─────────────────────────────────────────────
 
 def _limit_cell(book: Book, key: str, limit: float) -> str:
@@ -479,6 +522,10 @@ _LIMIT_OF = {"ticker": "max_position_pct", "sector": "max_sector_pct", "cash": "
 
 
 def render_concentration(st, book: Book) -> None:
+    """Quyền mua đứng ở đầu hàm này vì trang gọi nó cả khi danh mục đã bán hết (vẫn còn quyền) và khi file kế
+    hoạch hỏng."""
+    with st.container():
+        _rights_and_insiders(st, book)
     ui.section("Kiểm tra tập trung" if book.positions else "Vốn và ngưỡng")
     _show(st, "limits")
     broken = [book.errors[n] for n in ("holding_limits", "sizing_config") if n in book.errors]

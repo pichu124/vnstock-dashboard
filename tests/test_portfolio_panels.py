@@ -36,7 +36,8 @@ def _isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "_READ_PAUSE", 0)
     monkeypatch.setattr(pio, "_REPLACE_BACKOFF", 0)
     monkeypatch.setattr(vs, "_SIZING_CONFIG", tmp_path / "_meta" / "sizing_config.json")
-    monkeypatch.delenv("VNSTOCK_EXCHANGE_STATUS", raising=False)
+    for env in ("VNSTOCK_EXCHANGE_STATUS", "VNSTOCK_HOLDINGS_FEED"):
+        monkeypatch.delenv(env, raising=False)
     (tmp_path / "_meta").mkdir()
 
 
@@ -324,6 +325,117 @@ def test_exchange_flag_column_never_turns_unknown_into_clean(tmp_path, monkeypat
     assert app.plan_row("SSI")["Cờ của Sở"] == "không có cờ (24/12/2026)"
     assert app.plan_row("DGC")["Cờ của Sở"] == "Bị kiểm soát (24/12/2026)"
     assert app.plan_row("HPG")["Cờ của Sở"] == "chưa kiểm được: nguồn không trả mã này"
+
+
+# ── Quyền mua, người nội bộ đăng ký bán ─────────────────────────────────────
+
+def _right(symbol="SSI", **kw):
+    return {"symbol": symbol, "ratio_own": 100.0, "ratio_earn": 25.0, "price": 10_000.0,
+            "exright": "2026-12-10", "sub_start": "2026-12-20", "sub_end": "2027-01-05",
+            "transfer_end": "2026-12-29", "right_code": None, **kw}
+
+
+def _insider(symbol="SSI", person="Nguyễn Văn A", quantity=10_000, to="2027-01-20", **kw):
+    return {"symbol": symbol, "person": person, "related": "", "position": "Kế toán trưởng", "relation": "",
+            "quantity": quantity, "from": "2026-12-22", "to": to, "public_date": "2026-12-18",
+            "key": f"{symbol}|{person}|2026-12-22|{to}|{quantity}", **kw}
+
+
+def _feed(wh, *held, rights=(), insiders=(), session="2026-12-24", **kw):
+    (wh / "_meta" / "holdings_feed.json").write_text(json.dumps({
+        "schema": 1, "probe_ok_at": "2026-12-20T18:00:00", "run_at": "2026-12-24T18:50:00", "session": session,
+        "error": None, "rights": list(rights), "insiders": list(insiders), "rights_ok": session,
+        "insider_ok": dict.fromkeys(held, session), "unknown": {}, "skipped": [], **kw}), encoding="utf-8")
+
+
+def test_rights_table_says_what_to_pay_and_by_when(tmp_path, monkeypatch):
+    for t in ("SSI", "HPG"):
+        _prices(tmp_path, t, 25.6)
+    # 1,250 cp mua trước ngày GDKHQ, 500 cp mua sau đó: lô sau không có quyền
+    _seed(tmp_path, _lot(qty=1250), _lot(qty=500, day="2026-12-11"), _lot("HPG", qty=100, day="2026-12-11"))
+    _feed(tmp_path, "SSI", "HPG", rights=[
+        _right(), _right("HPG", ratio_own=1.0, ratio_earn=0.29, exright="2026-12-15", sub_end="2026-12-28",
+                         transfer_end=None)])
+    app = App(monkeypatch, tmp_path).run()
+    hpg, ssi = app.rows("Hạn đăng ký")                                      # hạn gần đứng đầu
+    assert list(ssi) == ["Mã", "Hạn đăng ký", "Hạn bán quyền", "Số tiền cần (đồng)", "Số cp được mua",
+                         "Giá mua (đồng)", "Tỉ lệ"]                         # điện thoại chỉ thấy vài cột đầu
+    assert list(ssi.values()) == ["SSI", "05/01/2027", "29/12/2026", "3,120,000", "312", "10,000", "100:25"]
+    assert (hpg["Hạn bán quyền"], hpg["Số cp được mua"], hpg["Tỉ lệ"]) == ("chưa rõ", "29", "1:0.29")
+    assert "khoá sớm hơn 1–2 ngày" in app.text("caption")
+
+
+def test_passed_deadlines_are_marked_or_gone_by_the_calendar(tmp_path, monkeypatch):
+    """Mở trang sáng 24/12 trước lượt cập nhật: giá mới nhất là phiên 23/12, hạn thì theo ngày hôm nay."""
+    _prices(tmp_path, "SSI", 25.6, days=DAYS[:-1])
+    _seed(tmp_path, _lot())
+    _feed(tmp_path, "SSI", session="2026-12-23", rights=[
+        _right(transfer_end="2026-12-23", sub_end="2026-12-24"), _right(exright="2026-11-10", sub_end="2026-12-23")],
+        insiders=[_insider(to="2026-12-23"), _insider(person="Trần B", to="2026-12-24")])
+    app = App(monkeypatch, tmp_path).run()
+    row, = app.rows("Hạn đăng ký")
+    assert (row["Hạn đăng ký"], row["Hạn bán quyền"]) == ("24/12/2026", "đã hết (23/12/2026)")
+    assert [r["Người đăng ký bán"] for r in app.rows("Người đăng ký bán")] == ["Trần B (Kế toán trưởng)"]
+    assert "chưa kiểm được" not in app.text().casefold()
+
+
+def test_every_insider_sale_is_listed_with_who_they_are(tmp_path, monkeypatch):
+    """Trang không lọc cỡ như tin tối: 10,000 cp ở mã giao dịch một triệu cp mỗi phiên vẫn hiện."""
+    _prices(tmp_path, "SSI", 25.6)
+    _seed(tmp_path, _lot())
+    _feed(tmp_path, "SSI", insiders=[
+        _insider(), _insider(person="Lê C", quantity=2_000_000, to="2027-01-06", related="Lê D", relation="Con",
+                             position="Chủ tịch HĐQT"), _insider("VCB")])
+    app = App(monkeypatch, tmp_path).run()
+    first, second = app.rows("Người đăng ký bán")                            # hết hạn trước đứng trước
+    assert list(first)[:3] == ["Mã", "Người đăng ký bán", "Số lượng (cp)"]
+    assert first["Người đăng ký bán"] == "Lê C (con của Lê D, Chủ tịch HĐQT)"
+    assert (first["Số lượng (cp)"], first["Từ ngày"], first["Đến ngày"]) == ("2,000,000", "22/12/2026", "06/01/2027")
+    assert second["Người đăng ký bán"] == "Nguyễn Văn A (Kế toán trưởng)" and not app.rows("Hạn đăng ký")
+
+
+def test_rights_block_never_passes_the_unknown_off_as_clean(tmp_path, monkeypatch):
+    _prices(tmp_path, "SSI", 25.6)
+    _seed(tmp_path, _lot())
+    app = App(monkeypatch, tmp_path).run()
+    assert "holdings-feed --probe" in app.text("caption")                    # chưa bật
+    monkeypatch.setenv("VNSTOCK_HOLDINGS_FEED", "0")
+    said = app.run().text("caption")
+    assert "VNSTOCK_HOLDINGS_FEED=0" in said and "holdings-feed --probe" not in said
+    monkeypatch.delenv("VNSTOCK_HOLDINGS_FEED")
+
+    _feed(tmp_path, "SSI", rights=[_right()], rights_ok="2026-12-23", unknown={"hạn quyền mua": "hết giờ"},
+          insider_ok={}, skipped=["SSI"])
+    app.run()
+    assert len(app.rows("Hạn đăng ký")) == 1                                 # số cũ vẫn bày, kèm câu cảnh báo
+    assert "Chưa kiểm được hạn quyền mua (hết giờ)" in app.text("warning")
+    assert "Chưa hỏi người nội bộ đăng ký bán của SSI" in app.text("caption")
+    (tmp_path / "_meta" / "holdings_feed.json").write_text("{hỏng", encoding="utf-8")
+    assert "không đọc được holdings_feed.json" in app.run().text("warning").casefold()
+
+
+def test_rights_survive_a_broken_plan_file_and_a_sold_out_portfolio(tmp_path, monkeypatch):
+    """Bán hết sau ngày GDKHQ vẫn còn quyền; file kế hoạch hỏng không được giấu hạn đăng ký."""
+    _prices(tmp_path, "SSI", 25.6)
+    _seed(tmp_path, _lot())
+    _feed(tmp_path, "SSI", rights=[_right()])
+    (tmp_path / "_meta" / "holding_plans.json").write_text("{hỏng", encoding="utf-8")
+    app = App(monkeypatch, tmp_path).run()
+    assert app.rows("Hạn đăng ký")[0]["Số cp được mua"] == "250"
+
+    (tmp_path / "_meta" / "holding_plans.json").unlink()
+    h.save_positions(tmp_path, [])
+    sale = {**_lot(), "sell_date": "2026-12-15", "price": 25_000.0, "pnl_vnd": -1e6, "pnl_pct": -3.8}
+    sales = tmp_path / "_meta" / "sales_history.json"
+    sales.write_text(json.dumps({"schema": 1, "sales": [sale]}), encoding="utf-8")
+    assert app.run().rows("Hạn đăng ký")[0]["Số cp được mua"] == "250"
+    sales.write_text("{hỏng", encoding="utf-8")
+    assert not app.run().rows("Hạn đăng ký") and "quyền mua của cổ phiếu đã bán" in app.text("caption")
+
+
+def test_empty_portfolio_is_not_told_to_switch_the_feed_on(tmp_path, monkeypatch):
+    _seed(tmp_path)
+    assert "quyền mua" not in App(monkeypatch, tmp_path).run().text()
 
 
 # ── Thêm vị thế kèm mức cắt ─────────────────────────────────────────────────
@@ -940,7 +1052,7 @@ def test_hand_edited_sale_row_does_not_break_the_page(tmp_path, monkeypatch):
 
 def test_add_with_a_stop_is_refused_while_the_plan_file_is_corrupt(tmp_path, monkeypatch):
     _prices(tmp_path, "SSI", 25.6)
-    (tmp_path / "_meta" / "holding_plans.json").write_text("{hỏng")
+    (tmp_path / "_meta" / "holding_plans.json").write_text("{hỏng", encoding="utf-8")
     app = App(monkeypatch, tmp_path).run()
     _add(app, pf_stop=24_500.0)
     assert h.load_positions(tmp_path) == [] and "file kế hoạch" in app.text("error")

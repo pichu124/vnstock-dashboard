@@ -244,6 +244,25 @@ def test_cash_level_is_the_same_before_and_after_the_warehouse_adjusts(tmp_path)
         assert _kinds(_alerts(tmp_path, p, "2026-11-10")) == ["below", "no_order"]
 
 
+def test_the_other_reading_of_a_cash_dividend_is_offered_beside_the_stop(tmp_path):
+    """Trừ phần trăm ra 11,200, trừ thẳng 3,000 đồng ra 11,000. Mức cắt lỗ vẫn là số cao."""
+    _events(("GMD", "2026-11-10", CASH))
+    _prices(tmp_path, "GMD", {"2026-10-01": 14.5, "2026-11-09": 15.0, "2026-11-10": 11.1})
+    e = h.effective_stop("GMD", _plan(stop=14_000.0, anchor=("2026-10-01", 14.5)), D("2026-11-10"), tmp_path)
+    assert (e["stop"], e["low"]) == (11_200, 11_000)
+    assert h.effective_stop("GMD", None, D("2026-11-10"), tmp_path)["low"] is None
+
+
+def test_a_close_exactly_at_the_restated_stop_is_not_below_it(tmp_path):
+    """Kho làm tròn giá tới 10 đồng: 42.70 chia 1.5 thành 28.47, hệ số đo được kéo mức 30,000 lên 30,004."""
+    _events(("GMD", "2026-10-07", BONUS))
+    _prices(tmp_path, "GMD", {"2026-10-01": 28.47, "2026-10-07": 30.0})
+    p = _plan(stop=45_000.0, anchor=("2026-10-01", 42.7))
+    e = h.effective_stop("GMD", p, D("2026-10-07"), tmp_path)
+    assert (e["stop"], e["note"]) == (30_000, "đã quy đổi theo quyền 07/10")
+    assert _kinds(_alerts(tmp_path, p, "2026-10-07")) == ["no_order"]
+
+
 @pytest.mark.parametrize("before,stop", [(15.0, 11_200), (12.0, 11_000)])
 def test_cash_level_without_an_anchor_takes_the_higher_reading(tmp_path, before, stop):
     """Không có neo thì không biết 12.00 là giá đã trừ cổ tức hay chưa: trừ phần trăm theo giá đó ra

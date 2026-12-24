@@ -270,8 +270,9 @@ def _no_ops_alerts_anywhere(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_holdings_note_or_exchange_status_anywhere(monkeypatch):
-    """Test chạy `cmd_all` thật không được gửi tin danh mục hay gọi connector DNSE. Test của hai
+def _no_holdings_note_or_its_connectors_anywhere(monkeypatch):
+    """Test chạy `cmd_all` thật không được gửi tin danh mục hay gọi connector DNSE, SSI. Test của ba
     module tự bật lại."""
     monkeypatch.setenv("VNSTOCK_HOLDINGS_NOTE", "0")
     monkeypatch.setenv("VNSTOCK_EXCHANGE_STATUS", "0")
+    monkeypatch.setenv("VNSTOCK_HOLDINGS_FEED", "0")

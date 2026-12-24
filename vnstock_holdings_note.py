@@ -1,18 +1,21 @@
-"""Tin tối "Danh mục": một tin Telegram ngắn mỗi phiên về các mã đang giữ.
+"""Tin tối "Danh mục": một tin Telegram ngắn mỗi phiên về các mã đang giữ và các cảnh báo giá đã đặt.
 
 Bước `holdings-note` của `run.py all`, sau `test` và trước brief: brief hỏng thì tin này vẫn tới.
 Luật mức cắt lỗ, lệnh và tập trung nằm ở `vnstock_holdings`, trang Danh mục dùng chung; ở đây chỉ
 chọn dòng, xếp thứ tự và gửi.
 
-- Thứ tự: tiêu đề, "Cần quyết định", "Vừa đổi", "Sắp tới", thông tin. Quá `MAX_LINES` thì cắt từ
-  dưới lên và nói còn bao nhiêu dòng; nhóm đầu không bị cắt.
-- Chưa so được thì nói tên mã và lý do. Câu "Không mã nào đóng cửa dưới mức cắt lỗ" chỉ có khi đã
-  so được thật và không còn mức nào của người dùng bị bỏ ngoài.
+- Thứ tự: tiêu đề, "Cổ phiếu ở giữa", "Cần quyết định", "Vừa đổi", "Sắp tới", thông tin. Quá `MAX_LINES`
+  thì bỏ dòng "Cổ phiếu ở giữa" trước, rồi cắt từ dưới lên và nói còn bao nhiêu dòng; "Cần quyết định"
+  không bao giờ bị cắt, tin dài hơn `MAX_LINES` cũng chịu.
+- Chưa so được thì nói tên mã và lý do. Câu yên ổn (`_CLEAR`) chỉ có khi đã so được thật và không còn mức
+  nào của người dùng bị bỏ ngoài.
+- Danh mục trống thì chỉ gửi khi có dòng cảnh báo giá hoặc quyền mua (`_Ctx.speak`).
 - Giá phiên chưa chốt (🧩 giữa ngày) thì không gửi, không đóng dấu: lượt tối mới là tin của phiên.
   Chỉ một mã đang giữ không lấy được giá thì vẫn gửi, riêng mã đó ghi "chưa có giá chốt".
 - Mỗi mã có mốc riêng "đã so mức cắt lỗ tới phiên nào" (`checked`), chỉ dời khi so được thật: chưa có
   giá, file hỏng, máy tắt hay Telegram hỏng thì tin sau so bù từ mốc đó.
-- KHÔNG in số lượng, giá vốn, giá trị, vốn, tiền mặt. Được in giá đóng cửa, mức cắt, phần trăm.
+- KHÔNG in số lượng, giá vốn, giá trị, vốn, tiền mặt của người dùng. Được in giá đóng cửa, mức cắt, phần
+  trăm, khối lượng người nội bộ đã công bố.
 - `_meta/holdings_note.json` vừa là dấu "phiên này đã gửi" vừa là nền để biết cái gì VỪA đổi. Dòng
   bị cắt khỏi tin thì nền của nó giữ như cũ (`_Ctx.undo`), tối sau nói lại.
 - Thêm một loại dòng mới = một hàm `_…_lines(ctx) -> {nhóm: [dòng]}` + một dòng trong `_SOURCES`.
@@ -32,6 +35,9 @@ from pathlib import Path
 import vnstock_events
 import vnstock_exchange_status
 import vnstock_holdings as h
+import vnstock_holdings_feed
+import vnstock_holdings_lines as hl
+import vnstock_price_alerts as pa
 import vnstock_vn30
 from vnstock_basis_guard import read_pending
 from vnstock_corp_ratio import event_kind, parse_event, without_repeats
@@ -53,6 +59,12 @@ SEND_PAUSE_S = 5
 _NO_BASELINE = ("Không đọc được kết quả tối trước nên tối nay không so được cờ của Sở với hôm trước, không so bù được "
                 "mức cắt lỗ các phiên trước, và có thể nhắc lại việc đã báo.")
 _GROUPS = (("decide", "Cần quyết định"), ("changed", "Vừa đổi"), ("ahead", "Sắp tới"), ("info", ""))
+# (mức cắt lỗ yên, cảnh báo giá yên) → câu ngay sau tiêu đề. "stocks" = chỉ VN-Index còn chờ số như mọi tối.
+_CLEAR = {(True, False): "Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt.",
+          (True, True): "Không mã nào đóng cửa dưới mức cắt lỗ, không cảnh báo giá nào bị chạm.",
+          (True, "stocks"): "Không mã nào đóng cửa dưới mức cắt lỗ, không cảnh báo giá cổ phiếu nào bị chạm.",
+          (False, True): "Không cảnh báo giá nào bị chạm.",
+          (False, "stocks"): "Không cảnh báo giá cổ phiếu nào bị chạm."}
 
 
 @dataclass
@@ -64,11 +76,15 @@ class _Ctx:
     quotes: dict
     state: dict                 # nền lần gửi trước
     mark: dict                  # nền mới; nguồn nào chưa biết thì để nguyên phần cũ
+    today: date                 # ngày CHẠY: hạn quyền mua đếm từ đây, không từ phiên
     explained: set = field(default_factory=set)     # mã đã nói "chưa có giá" ở nhóm đầu
     final: bool = True          # False = giá giữa phiên, chỉ gửi khi --force
     unsure: dict = field(default_factory=dict)      # {mã: ngày bar cuối} khi bar đó có thể là bar dở
     grown: dict = field(default_factory=dict)       # {mã: [ngày GDKHQ, số lượng các lô trước đó, tỉ lệ]}
     undo: list = field(default_factory=list)        # [(dòng, hàm trả nền về như cũ khi dòng bị cắt)]
+    not_final: set = field(default_factory=set)     # mã mà bar cuối trong kho có thể là bar dở
+    alerts_told: list = field(default_factory=list)     # dòng cảnh báo giá đã in, gửi xong mới lưu dấu
+    speak: bool = False         # có dòng đáng gửi dù danh mục trống
 
 
 def _has_bar(q: "dict | None", session: date) -> bool:
@@ -156,7 +172,7 @@ def _header(ctx: _Ctx) -> str:
         else:                       # "chưa có số; do SSI" đọc thành SSI làm VN-Index thiếu số
             head += (f" {why}; " if why else ", ") + market
     else:
-        head = f"Danh mục chưa tính được, {market}"
+        head = f"Danh mục {'chưa tính được' if ctx.quotes else 'trống'}, {market}"
     notes = [_session_text(ctx)]
     if left_out:
         notes.append(f"chưa gồm {', '.join(left_out)}")
@@ -227,8 +243,14 @@ def _stop_on(ctx: _Ctx, ticker: str, plan: dict, d: date) -> "dict | str | None"
                 else "là ngày đặt mức, app không còn giữ mức trước đó nếu có" if d == set_on else {})
     if unsure:                      # đã báo thì coi là đã so, mai có giá chốt không báo lại lần nữa
         notes.append("giá phiên đó có thể chưa chốt")
+    text = f"đóng cửa {h.price_text(vnd)} phiên {d:%d/%m}, dưới mức cắt lỗ {h.price_text(stop)}"
+    # Cổ tức nhỏ sau phiên `d` làm updater ghi đè đúng bar này bằng giá đã trừ: giá chốt thật có thể còn trên mức.
+    newest = h.quote(ticker, ctx.warehouse, date.max)["last_date"]
+    if maybe := [p for p in pa._before_small_rights(ticker, vnd, d, newest) if p >= stop]:
+        text = (f"đóng cửa {h.price_text(vnd)} hay {h.price_text(maybe[0])} phiên {d:%d/%m} tuỳ kho đã trừ cổ tức "
+                f"sau đó chưa, mức cắt lỗ {h.price_text(stop)}")
     return {"ticker": ticker, "note": "; ".join(filter(None, notes)), "reason": f"hôm đó {_why_late(ctx, d)}",
-            "text": f"đóng cửa {h.price_text(vnd)} phiên {d:%d/%m}, dưới mức cắt lỗ {h.price_text(stop)}"}
+            "text": text, "maybe": bool(maybe)}
 
 
 def _catch_up(ctx: _Ctx, plans: dict, tickers: list, compared: set) -> "tuple[dict, list, list, dict]":
@@ -254,9 +276,10 @@ def _catch_up(ctx: _Ctx, plans: dict, tickers: list, compared: set) -> "tuple[di
         done = [d for d, r in got.items() if isinstance(r, dict)]
         marks[t] = ctx.session if t in compared else max([last, *done])
         if below := [d for d in done if got[d]]:
-            *before, d = below
-            note = [got[d]["note"], f"cũng dưới mức phiên {h._dm(before)}" if before else ""]
-            late[t] = {**got[d], "days": below, "note": "; ".join(filter(None, note))}
+            sure = [d for d in below if not got[d]["maybe"]]
+            *before, d = sure or below
+            note = [got[d]["note"], f"cũng {'dưới mức' if sure else 'chưa rõ'} phiên {h._dm(before)}" if before else ""]
+            late[t] = {**got[d], "days": sure or below, "note": "; ".join(filter(None, note))}
         for d, r in got.items():
             if isinstance(r, str) and d < marks[t]:
                 blind.setdefault((t, r), []).append(d)
@@ -317,7 +340,8 @@ def _stop_lines(ctx: _Ctx) -> dict:
     decide = [_below_text(r) for r in full]
     if rest := breaches[len(full):]:
         decide.append("Cũng dưới mức cắt lỗ: "
-                      + _named([(r["ticker"], h._dm(r["days"]) if "days" in r else "") for r in rest]) + ".")
+                      + _named([(r["ticker"], h._dm(r["days"]) + (" chưa chắc" if r["maybe"] else "")
+                                 if "days" in r else "") for r in rest]) + ".")
     for r in rows.get("no_bar_stop", []):
         r["text"] = _why_no_bar(ctx, r["ticker"])
         if ctx.unsure.get(r["ticker"]) == ctx.session:      # 📥 không dời marker nên --force vẫn thấy mã lỗi
@@ -347,6 +371,76 @@ def _stop_lines(ctx: _Ctx) -> dict:
         info.append(f"Chưa đặt mức cắt lỗ: {_named(no_stop)}.")
     ctx.mark["checked"] = marks             # sau cùng: hàm nổ giữa chừng thì chưa dòng nào tới người đọc
     return {"decide": decide, "changed": list(moved.values()), "info": info, "clear": clear}
+
+
+def _alert_lines(ctx: _Ctx) -> dict:
+    """Cảnh báo giá so với giá đóng cửa. Hỏi thẳng `prices_final` chứ không xem `ctx.final`: mã có cảnh báo
+    có thể không nằm trong danh mục. Chưa chốt thì để nguyên mốc, tin sau kiểm bù."""
+    if not prices_final(ctx.warehouse, ctx.session):
+        waiting = any(pa.waiting(a, ctx.session) for a in pa.load(pa.alerts_path(ctx.warehouse)))
+        return {"info": ["Giá phiên này chưa chốt nên chưa kiểm cảnh báo giá, tin sau kiểm bù."] if waiting else []}
+    ctx.speak = True                                    # nổ ở dưới thì dòng báo lỗi cũng phải tới nơi
+    old = ctx.state["alerts_checked"]
+    got = pa.gather(ctx.warehouse, ctx.session, old, not_final=ctx.not_final)
+    decide = [ln["text"] for ln in got["lines"] if ln["group"] == 1]
+    info = [ln["text"] for ln in got["lines"] if ln["group"] != 1]
+    late, waits = got["uncompared"], got["unchecked"]
+    # Số VN-Index về trễ một phiên là chuyện mọi tối và tiêu đề đã nói, thêm một dòng nữa là thừa.
+    usual = late == ["VNINDEX"] and not _has_bar(h.quote("VNINDEX", ctx.warehouse, ctx.session), ctx.session)
+    if late and not usual:
+        info.append(f"Chưa có giá phiên này để so cảnh báo giá: {', '.join(late)}, tối sau kiểm bù.")
+    clear = got["compared"] > 0 if not waits else "stocks" if usual and waits == late and got["stocks"] else False
+
+    def not_told(line: dict) -> None:
+        ctx.alerts_told.remove(line)
+        if not line["alerts"]:      # "chưa đủ 51 phiên" chỉ nói ở lần kiểm ĐẦU: coi như chưa có lần đó
+            ctx.mark["alerts_checked"] = {k: v for k, v in ctx.mark["alerts_checked"].items()
+                                          if k in old or "|ma50_" not in k}
+    ctx.undo += [(ln["text"], partial(not_told, ln)) for ln in got["lines"]]
+    ctx.alerts_told, ctx.mark["alerts_checked"] = list(got["lines"]), got["checked"]
+    ctx.speak = bool(got["lines"])
+    return {"decide": decide, "info": info, "clear": clear if not decide else False}
+
+
+def _feed_view(warehouse: Path, lots: list, session: date) -> dict:
+    """Đưa cả sổ bán: bán từ ngày không hưởng quyền trở đi thì quyền mua vẫn của người bán."""
+    try:
+        sales = h.load_sales(warehouse)
+    except (OSError, ValueError):
+        sales = []                  # `_file_lines` nói sổ bán không đọc được
+    return vnstock_holdings_feed.view(warehouse, lots, sales, session)
+
+
+def _feed_lines(ctx: _Ctx) -> dict:
+    """Hạn quyền mua, người nội bộ đăng ký bán, và một lần "chưa kiểm được" khi nguồn hỏng."""
+    v = _feed_view(ctx.warehouse, ctx.lots, ctx.session)
+    if not v["active"]:
+        return {}
+    out: dict = {"decide": [], "changed": [], "ahead": []}
+    told, adv20 = ctx.state["told"], {t: q["adv20"] if q else None for t, q in ctx.quotes.items()}
+    rights = hl.rights_lines(v["rights"], told, ctx.today, ctx.session)
+    ctx.speak |= bool(rights)
+    keys: list = []
+    for ln in rights + hl.insider_lines(v["insiders"], adv20, told, ctx.today):
+        text = _short(ln["text"], 400)
+        out["ahead" if ln["group"] == "soon" else ln["group"]].append(text)
+        keys += ln["keys"]
+        ctx.undo += [(text, partial(_put_back, ctx, "told", k)) for k in ln["keys"]]
+    if v["error"]:
+        print(f"[holdings-note] ⚠ {v['error']}")
+    # Nhớ TỪNG phần đang hỏng: một mã hỏng mãi không được che tối cả nguồn chết.
+    if new := [p for p in v["failing"] if p not in ctx.state["feed_failed"]]:
+        out["changed"].append(_short(hl.gap_text(new, v["unreadable"]), 400))
+        known = [p for p in v["failing"] if p not in new]
+        ctx.undo.append((out["changed"][-1], partial(ctx.mark.update, feed_failed=known)))
+    ctx.mark.update(told=hl.prune_told({**told, **hl.told_entries(keys)}, ctx.today), feed_failed=v["failing"])
+    return out
+
+
+def _median_lines(ctx: _Ctx) -> dict:
+    from vnstock_runner import median_breadth_line
+    line = median_breadth_line(ctx.warehouse, ctx.session)
+    return {"market": [line]} if line else {}
 
 
 def _restated(ctx: _Ctx, plans: dict, effs: dict, explained: set) -> dict:
@@ -550,7 +644,8 @@ def _file_lines(ctx: _Ctx) -> dict:
     try:
         h.load_sales(ctx.warehouse)
     except (OSError, ValueError):
-        info.append("Không đọc được sổ bán (sales_history.json), chưa rõ có mã nào bán trong phiên.")
+        info.append("Không đọc được sổ bán (sales_history.json), chưa rõ có mã nào bán trong phiên và còn "
+                    "quyền mua nào của mã đã bán.")
     if copies := h.conflicted_copies(ctx.warehouse):
         info.append("Hai máy cùng ghi file danh mục, Dropbox để lại bản trùng trong _meta: "
                     f"{', '.join(_short(c, 90) for c in copies)}.")
@@ -559,28 +654,39 @@ def _file_lines(ctx: _Ctx) -> dict:
 
 # (hàm, nhóm nhận dòng báo khi hàm nổ, việc chưa làm được)
 _SOURCES = ((_stop_lines, "decide", "mức cắt lỗ"),
+            (_alert_lines, "decide", "cảnh báo giá"),
+            (_feed_lines, "info", "hạn quyền mua và người nội bộ bán"),
+            (_median_lines, "info", "cổ phiếu ở giữa của cả thị trường"),
             (_quantity_lines, "info", "số lượng sau khi chia thêm cổ phiếu"),    # trước ngưỡng tập trung
             (_limit_lines, "info", "ngưỡng tập trung"),
             (_flag_lines, "info", "cờ của Sở"),
             (_ahead_lines, "info", "lịch quyền"),
             (_price_lines, "info", "mã chưa có giá phiên này"),
             (_file_lines, "info", "file trùng của Dropbox"))
+# Danh mục trống: nguồn còn lại không có gì để nói, và nền của chúng phải đứng yên (file danh mục có khi chỉ
+# vắng mặt một tối vì Dropbox; tối sau còn so bù từ mốc cũ).
+_WITHOUT_HOLDINGS = (_alert_lines, _feed_lines, _median_lines, _file_lines)
 
 
 def gather(ctx: _Ctx) -> dict:
-    """{nhóm: [dòng]}. Một nguồn nổ thì thành một dòng "Chưa kiểm được …", tin vẫn đi."""
-    out: dict = {key: [] for key, _ in _GROUPS}
-    clear = False
+    """{nhóm: [dòng]}, thêm "market" (dòng ngay sau tiêu đề) và "all_clear" (một câu, hoặc ""). Một nguồn nổ
+    thì thành một dòng "Chưa kiểm được …", tin vẫn đi."""
+    out: dict = {"market": [], **{key: [] for key, _ in _GROUPS}}
+    clear = {}
     for source, group, what in _SOURCES:
+        if not ctx.quotes and source not in _WITHOUT_HOLDINGS:
+            continue
         try:
             part = source(ctx)
         except Exception as e:                          # noqa: BLE001
             traceback.print_exc()
             part = {group: [f"Chưa kiểm được {what} (code lỗi {type(e).__name__})."]}
-        clear |= part.pop("clear", False)
+        clear[source] = part.pop("clear", False)
         for key, lines in part.items():
             out[key] += lines
-    out["all_clear"] = clear and ctx.final
+    # Mỗi nửa câu chỉ nói về nguồn của nó; việc cần quyết định đứng ngay dưới thì khỏi mở đầu bằng cảnh báo giá yên.
+    stops, alerts = clear.get(_stop_lines, False), clear.get(_alert_lines, False)
+    out["all_clear"] = _CLEAR.get((stops, alerts), "") if ctx.final and (stops or not out["decide"]) else ""
     return out
 
 
@@ -594,12 +700,14 @@ def compose(ctx: _Ctx) -> str:
     if ctx.state.get("unreadable"):         # tiêu đề không bao giờ bị cắt; tối mai không còn dấu vết để nói
         lines[0] += f". {_NO_BASELINE}"
     if groups["all_clear"]:
-        lines.append("Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt.")
+        lines.append(groups["all_clear"])
     for key, title in _GROUPS:
         rows = groups[key]
         lines += [f"<b>{title}</b>: {rows[0]}", *rows[1:]] if rows and title else rows
-    if len(lines) > MAX_LINES:
-        cut = len(lines) - MAX_LINES + 1
+    if len(lines) + len(groups["market"]) <= MAX_LINES:
+        lines[1:1] = groups["market"]
+    cut = len(lines) - max(MAX_LINES - 1, 1 + len(groups["decide"]))
+    if cut > 1:                             # cắt một dòng để ghi "Còn 1 dòng" thì tin không ngắn đi
         lines = lines[:-cut] + [f"Còn {cut} dòng nữa ở trang Danh mục."]
     text = "\n".join(lines)
     for line, undo in ctx.undo:
@@ -614,11 +722,14 @@ def _load_state(path: Path) -> dict:
     """Hỏng ⇒ giữ một bản `.corrupt` rồi coi như lần đầu (`unreadable`): mất phần "Vừa đổi" của một
     tối còn hơn mất cả tin."""
     empty = {"close": None, "checked": {}, "basis": None, "checks": {}, "flags": {}, "flags_failed": [],
-             "stops": {}, "qty": {}, "qty_at": None, "grown": {}, "remind": []}
+             "stops": {}, "qty": {}, "qty_at": None, "grown": {}, "remind": [],
+             "alerts_checked": {}, "told": {}, "feed_failed": []}
     try:
         state = {**empty, **(h._read_json(path, dict) or {})}
         if isinstance(state["checked"], str):           # file cũ: một ngày chung cho mọi mã
             state["checked"] = {"*": state["checked"]}
+        if isinstance(state["feed_failed"], bool):      # file cũ: có hỏng hay không, không rõ phần nào
+            state["feed_failed"] = []
         if (any(not isinstance(state[k], (str, type(None)) if v is None else type(v)) for k, v in empty.items())
                 or None in map(h._day, state["checked"].values())):
             raise ValueError("sai định dạng")
@@ -676,11 +787,42 @@ def _refresh_events() -> None:
         print(f"[holdings-note] ⚠ chưa làm mới được lịch quyền: {type(e).__name__}: {e}")
 
 
+def _something_to_watch(warehouse: Path, session: date) -> bool:
+    """Danh mục trống mà vẫn có việc: đã đặt cảnh báo giá (hoặc file đó không đọc được), hay còn quyền mua
+    của cổ phiếu đã bán."""
+    try:
+        if pa.load(pa.alerts_path(warehouse)):
+            return True
+    except (OSError, ValueError):
+        return True
+    return bool(_feed_view(warehouse, [], session)["rights"])
+
+
+def _save_alerts_checked(checked: dict, path: Path) -> None:
+    """Danh mục trống và không gửi gì: chỉ cất mốc đã kiểm cảnh báo giá, phần còn lại của file để nguyên."""
+    state = _load_state(path)
+    if state.get("unreadable") == "khoá":
+        return
+    try:
+        write_json_atomic({**state, "alerts_checked": checked}, path)
+    except OSError as e:
+        print(f"[holdings-note] ⚠ chưa ghi được mốc đã kiểm cảnh báo giá vào {STATE_NAME}: {e}")
+
+
+def _save_alert_marks(warehouse: Path, told: list) -> None:
+    """Tin đã đi rồi: không ghi được dấu thì chỉ nói ra, tối sau cảnh báo đó có thể được nhắc lại."""
+    try:
+        pa.save_printed(warehouse, told)
+    except (OSError, ValueError) as e:
+        print(f"[holdings-note] ⚠ chưa ghi được dấu đã báo vào price_alerts.json ({type(e).__name__}: {e})")
+
+
 def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force: bool = False,
         send=None, sleep=time.sleep) -> str:
-    """Trạng thái: off · already · empty · no_session · not_final (giá giữa phiên, lượt tối sẽ gửi) ·
-    dry_run · sent · sent_unmarked (đã gửi mà không ghi được dấu). Telegram từ chối cả ba lần ⇒
-    RuntimeError, phiên để ngỏ để gửi lại. `force` lúc giá chưa chốt: gửi, ghi rõ, không đóng dấu."""
+    """Trạng thái: off · already · empty (danh mục trống và không có gì để báo) · no_session · not_final (giá
+    giữa phiên, lượt tối sẽ gửi) · dry_run · sent · sent_unmarked (đã gửi mà không ghi được dấu). Telegram từ
+    chối cả ba lần ⇒ RuntimeError, phiên để ngỏ để gửi lại. `force` lúc giá chưa chốt: gửi, ghi rõ, không
+    đóng dấu."""
     def skip(status: str, why: str) -> str:
         print(f"[holdings-note] bỏ qua: {why}")
         return status
@@ -700,7 +842,7 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
         trouble = type(e).__name__
     lots = [p for p in positions if str(p.get("buy_date") or "")[:10] <= day]
     held = list(h.shares_by_ticker(lots))
-    if not held and not trouble:
+    if not held and not trouble and not _something_to_watch(warehouse, session):
         return skip("empty", f"không giữ mã nào trong phiên {day}")
     quotes = {t: h.quote(t, warehouse, session) for t in held}
     if not _market_traded(quotes, warehouse, session):
@@ -712,7 +854,7 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
     state["qty_at"] = state["qty_at"] or min(state["close"] or day, before.isoformat())
     # Mốc đầu tiên ghi TRƯỚC khi gửi: tối nay tin không đi được thì tối mai mới biết phải so bù phiên này.
     # File đang bị khoá thì để yên, mốc thật còn trong đó.
-    if first and not dry_run and state.get("unreadable") != "khoá":
+    if first and (held or trouble) and not dry_run and state.get("unreadable") != "khoá":
         try:
             write_json_atomic(state, path)
         except OSError as e:
@@ -731,21 +873,27 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
     unsure = {t: d for t, d in last.items() if t in doubted}
     quotes.update({t: h.quote(t, warehouse, before) for t, d in unsure.items() if d == session})
     mark = {k: state[k] for k in ("checked", "basis", "checks", "flags", "flags_failed", "stops",
-                                  "qty", "qty_at", "grown", "remind")}
-    ctx = _Ctx(warehouse, session, positions, lots, quotes, state, mark, final=final, unsure=unsure)
+                                  "qty", "qty_at", "grown", "remind", "alerts_checked", "told", "feed_failed")}
+    ctx = _Ctx(warehouse, session, positions, lots, quotes, state, mark, now.date(), final=final, unsure=unsure,
+               not_final=doubted)
     if trouble:
         lost = f"{_NO_BASELINE} " if state.get("unreadable") else ""
-        text = (f"<b>Không đọc được file danh mục, chưa kiểm mức cắt lỗ</b> (phiên {session:%d/%m}, "
-                f"{trouble}). {lost}Mở lại được trang Danh mục rồi thì gửi lại tin này, {machine_label()}: "
-                "python run.py holdings-note --force")
+        text = ("<b>Không đọc được file danh mục, chưa kiểm mức cắt lỗ, cảnh báo giá và hạn quyền mua</b> "
+                f"(phiên {session:%d/%m}, {trouble}). {lost}Mở lại được trang Danh mục rồi thì gửi lại tin này, "
+                f"{machine_label()}: python run.py holdings-note --force")
     else:
         if not dry_run:
             _refresh_events()
         text = compose(ctx)
+        if not held and not ctx.speak:
+            if final and not dry_run and state.get("unreadable") != "khoá":     # đọc hụt mốc cũ thì đừng thay nó
+                _save_alerts_checked(mark["alerts_checked"], path)
+            return skip("empty", f"không giữ mã nào trong phiên {day}, cảnh báo giá và quyền mua không có gì để báo")
     if dry_run:
         print(text)
         return "dry_run"
     _deliver(text, send, sleep)
+    _save_alert_marks(warehouse, ctx.alerts_told)
     print(f"[holdings-note] đã gửi tin danh mục phiên {day}")
     if not final:
         print("[holdings-note] giá chưa chốt nên không ghi dấu, lượt tối vẫn gửi tin của phiên này")
@@ -757,7 +905,11 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
             return "sent_unmarked"
         if real["close"] or real["checked"]:
             real["checked"].setdefault("*", real["close"] or before.isoformat())
-            mark = {**{k: real[k] for k in mark}, "checked": _keep_dates(ctx, real["checked"])}
+            told = {k for ln in ctx.alerts_told for k in ln["keys"]}
+            mark = {**{k: real[k] for k in mark}, "checked": _keep_dates(ctx, real["checked"]),
+                    "told": {**real["told"], **mark["told"]}, "feed_failed": mark["feed_failed"],
+                    "alerts_checked": {**real["alerts_checked"], **{
+                        k: v for k, v in mark["alerts_checked"].items() if k in told}}}
     try:
         write_json_atomic({"close": day, "sent_at": now.isoformat(timespec="seconds"),
                            "machine": get_hostname(), **mark}, path)

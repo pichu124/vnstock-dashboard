@@ -239,3 +239,96 @@ def test_thin_cache_file_is_refetched(tmp_path, monkeypatch):
     calls: list = []
     monkeypatch.setattr(vnstock, "Market", fake_screener_market({"2026-11-11": _big_board()}, calls))
     assert len(ff.foreign_net_for_date("2026-11-11")) == 300 and len(calls) == 1
+
+
+# ── Khối ngoại TỪNG MÃ: chỉ đọc đệm theo ngày, không gọi mạng ────────────────────────
+
+_DAYS = ["2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22"]
+
+
+@pytest.fixture
+def day_cache(tmp_path, monkeypatch):
+    """`put(ngày, NN ròng HPG (đồng)[, sàn=300 mã])` ghi một file đệm; "absent" = HPG vắng trong bảng."""
+    _cache_on(monkeypatch, tmp_path, today="2026-12-23")
+    monkeypatch.setattr(ff, "foreign_net_for_date",
+                        lambda *a, **k: pytest.fail("trang không được gọi nguồn"))
+    folder = tmp_path / "nn_screener"
+    folder.mkdir()
+
+    def put(day, net, n=300):
+        board = _big_board(n)
+        if net != "absent":
+            board = pd.concat([board, pd.DataFrame({
+                "symbol": ["HPG"], "foreign_net_value": [net], "foreign_net_volume": [1]})])
+        board.to_parquet(folder / f"{day}.parquet", index=False)
+    put.folder = folder
+    return put
+
+
+def test_ticker_series_is_in_ty_and_accepts_dates_or_timestamps(day_cache):
+    import datetime as dt
+    day_cache(_DAYS[0], -412.5e9)
+    day_cache(_DAYS[1], 1.25e9)
+    want = ([(dt.date(2026, 12, 15), -412.5), (dt.date(2026, 12, 16), 1.25)], [])
+    assert ff.ticker_foreign_series("hpg", [dt.date(2026, 12, 15), dt.date(2026, 12, 16)]) == want
+    assert ff.ticker_foreign_series("HPG", pd.to_datetime(pd.Series(_DAYS[:2]))) == want
+
+
+def test_ticker_series_absent_row_is_zero_but_nan_and_uncached_are_unknown(day_cache):
+    day_cache(_DAYS[0], 2e9)
+    day_cache(_DAYS[1], "absent")
+    day_cache(_DAYS[2], None)            # có dòng nhưng nguồn không đọc được số
+    # _DAYS[3]: không có đệm
+    day_cache(_DAYS[4], -1e9)
+    rows, missing = ff.ticker_foreign_series("HPG", _DAYS[:5])
+    assert [(d.isoformat(), v) for d, v in rows] == [(_DAYS[0], 2.0), (_DAYS[1], 0.0), (_DAYS[4], -1.0)]
+    assert [d.isoformat() for d in missing] == [_DAYS[2], _DAYS[3]]
+
+
+def test_ticker_series_treats_thin_or_broken_cache_file_as_unknown(day_cache):
+    """Cùng sàn 100 mã với `foreign_net_for_date`: file cụt/hỏng mà đọc thành "không có giao dịch" là bịa."""
+    day_cache(_DAYS[0], 2e9)
+    day_cache(_DAYS[1], 5e9, n=20)
+    (day_cache.folder / f"{_DAYS[2]}.parquet").write_bytes(b"PAR1 do dang")
+    day_cache(_DAYS[3], 2e9)
+    rows, missing = ff.ticker_foreign_series("HPG", _DAYS[:4])
+    assert [v for _, v in rows] == [2.0, 2.0]
+    assert [d.isoformat() for d in missing] == _DAYS[1:3]
+
+
+def test_ticker_series_trims_unknown_ends_and_counts_only_n_sessions(day_cache):
+    """Phiên mới hơn đệm mới nhất (mở trang trước lượt tối) và phiên trước khi kho có đệm không phải
+    "thiếu giữa chừng"; cửa sổ là n phiên tính TỚI phiên có đệm mới nhất."""
+    for d in _DAYS[1:5]:
+        day_cache(d, -1e9)
+    rows, missing = ff.ticker_foreign_series("HPG", _DAYS)
+    assert [d.isoformat() for d, _ in rows] == _DAYS[1:5] and missing == []
+    rows, _ = ff.ticker_foreign_series("HPG", _DAYS, n=3)
+    assert [d.isoformat() for d, _ in rows] == _DAYS[2:5]
+
+
+def test_ticker_series_uses_only_the_tickers_own_sessions(day_cache):
+    """24–25/12 mã HNX cũ nghỉ: ngày không có bar của chính mã thì không phải phiên 0 đồng."""
+    for d in _DAYS:
+        day_cache(d, -1e9)
+    rows, missing = ff.ticker_foreign_series("HPG", [_DAYS[0], _DAYS[5]])
+    assert [d.isoformat() for d, _ in rows] == [_DAYS[0], _DAYS[5]] and missing == []
+
+
+def test_ticker_series_is_empty_when_nothing_is_known(day_cache, monkeypatch):
+    assert ff.ticker_foreign_series("HPG", _DAYS) == ([], [])          # chưa có đệm nào
+    assert ff.ticker_foreign_series("HPG", []) == ([], [])
+    for d in _DAYS:
+        day_cache(d, "absent")
+    # Vắng ở MỌI phiên = bảng không phủ mã này (chỉ số, phái sinh…), không phải 20 phiên 0 đồng.
+    assert ff.ticker_foreign_series("VNINDEX", _DAYS) == ([], [])
+    day_cache(_DAYS[0], 1e9)
+    monkeypatch.setenv("VNSTOCK_NN_SCREENER_CACHE", "0")
+    assert ff.ticker_foreign_series("HPG", _DAYS) == ([], [])          # công tắc tắt đệm
+
+
+def test_ticker_series_does_not_dig_past_n_sessions_for_an_old_cache(day_cache):
+    """Đệm ngừng ghi đã lâu thì im: câu "đến phiên 15/12" dưới chart hôm nay chỉ còn là số cũ."""
+    day_cache(_DAYS[0], -1e9)
+    assert ff.ticker_foreign_series("HPG", _DAYS, n=5) == ([], [])
+    assert ff.ticker_foreign_series("HPG", _DAYS, n=6)[0] != []

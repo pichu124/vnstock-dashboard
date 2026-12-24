@@ -19,6 +19,8 @@ the dashboard module has finished initialising.
 
 from __future__ import annotations
 
+import html
+
 from dashboard import ui as _ui
 from dashboard.theme import TOKENS as _T, pct_color as _pct_color, price_color as _price_color
 from vnstock_exchange_map import live_indices, load_exchange_map
@@ -181,10 +183,14 @@ def render_analysis_tab() -> None:
             st.error(f"Không đọc được file alert `{ALERTS_PATH}` ({_e}). Đã khoá Tạo/Xoá "
                      "alert để không ghi đè — sửa hoặc khôi phục file (Dropbox: lịch sử "
                      "phiên bản / bản conflicted copy) rồi tải lại trang.")
-        _active_alerts = [a for a in _alerts if not a.get("fired")]
-        _fired_alerts = [a for a in _alerts if a.get("fired")]
+        from vnstock_price_alerts import MA50, alert_key, default_expiry, is_expired
+        _active_alerts = [a for a in _alerts if not a.get("fired") and not is_expired(a)]
+        _fired_alerts = [a for a in _alerts if a.get("fired") or is_expired(a)]
 
-        st.caption(f"{len(_active_alerts)} đang chờ · {len(_fired_alerts)} đã kích hoạt")
+        st.caption(f"{len(_active_alerts)} đang chờ · {len(_fired_alerts)} đã kích hoạt hoặc hết hạn")
+        st.caption("Kiểm mỗi tối theo giá đóng cửa, không cần mở app; đang bật Live thì kiểm thêm "
+                   "trong phiên (trừ mức đặt trước ngày không hưởng quyền). Kết quả nằm trong tin tối "
+                   "Danh mục trên Telegram.")
         _save_fails = st.session_state.get("_alert_save_fails", 0)
         # Không còn alert active thì không có gì bị chặn gửi — bộ đếm giữ nguyên để
         # alert kế tiếp vẫn phải qua lượt dò.
@@ -208,23 +214,46 @@ def render_analysis_tab() -> None:
             _al_ticker = st.text_input("Mã", placeholder="VCB",
                                         key="alert_ticker").upper().strip()
             _al_cond = st.selectbox("Điều kiện", [
-                "above", "below", "change_up", "change_down", "volume_above"
+                "above", "below", "change_up", "change_down", "volume_above", *MA50
             ], format_func=lambda x: {
                 "above": "Giá >= (mục tiêu)",
                 "below": "Giá <= (mục tiêu)",
                 "change_up": "Tăng >= % (trong ngày)",
                 "change_down": "Giảm >= % (trong ngày)",
                 "volume_above": "Volume >= (mục tiêu)",
+                "ma50_below": "Đóng cửa cắt xuống dưới trung bình 50 phiên",
+                "ma50_above": "Đóng cửa cắt lên trên trung bình 50 phiên",
             }.get(x, x), key="alert_cond")
-            _al_target = st.number_input(
+            _al_target = 0.0 if _al_cond in MA50 else st.number_input(
                 "Giá trị mục tiêu",
                 min_value=0.0, value=0.0, step=0.1,
                 key="alert_target",
-                help="Giá (VND) cho above/below, % cho change, số cổ phiếu cho volume"
+                help="Giá (VND; chỉ số thì tính bằng điểm) cho above/below, % cho change, "
+                     "số cổ phiếu cho volume"
             )
+            _al_note = st.text_input("Ghi chú: chạm thì định làm gì", key="alert_note",
+                                     placeholder="thủng nền, xem lại").strip()
+            _al_expires = st.date_input("Hết hạn", key="alert_expires", value=default_expiry())
             if st.button("✅ Tạo alert", key="alert_create", use_container_width=True,
                          disabled=_alerts_broken):
-                if _al_ticker and _al_target > 0:
+                from vnstock_price_alerts import (
+                    LEVELS, MA50, is_expired, new_alert, typed_before_ex_day_opens, unit_hint)
+                _warehouse = ALERTS_PATH.parent.parent
+                _hint = _al_cond in LEVELS and unit_hint(_al_ticker, _al_target, _warehouse)
+                _missing = [n for n, ok in (
+                    ("mã", _al_ticker), ("giá trị mục tiêu", _al_target > 0 or _al_cond in MA50),
+                    ("ghi chú", _al_note),
+                    ("ngày hết hạn từ hôm nay trở đi", not is_expired({"expires": _al_expires})),
+                ) if not ok]
+                if _missing:
+                    st.warning(f"Chưa tạo — còn thiếu: {', '.join(_missing)}.")
+                elif _hint:
+                    st.warning(f"Chưa tạo — {_hint}")
+                elif typed_before_ex_day_opens(_new := new_alert(
+                        _al_ticker, _al_cond, _al_target, _al_note, _al_expires, _warehouse)):
+                    st.warning(f"Chưa tạo — hôm nay {_al_ticker} không hưởng quyền mà bảng giá còn là giá hôm "
+                               "trước. Đặt lại sau 9:00, theo giá mới.")
+                else:
                     # Đọc LẠI file như nút Xoá: nối vào bản chụp `_alerts` là trả alert
                     # `_alert_checker` vừa bắn về "chưa bắn", Telegram bắn lại.
                     try:
@@ -232,14 +261,7 @@ def render_analysis_tab() -> None:
                     except (OSError, ValueError) as _e:
                         st.error(f"Không đọc lại được `{ALERTS_PATH}` ({_e}) — chưa tạo alert.")
                     else:
-                        if save_alerts([*_on_disk, {
-                            "ticker": _al_ticker,
-                            "condition": _al_cond,
-                            "target": _al_target,
-                            "fired": False,
-                            "created_at": __import__("datetime").datetime.now().isoformat(
-                                timespec="seconds"),
-                        }]):
+                        if save_alerts([*_on_disk, _new]):
                             st.rerun()
                         st.error(f"Không lưu được `{ALERTS_PATH}` — chưa tạo alert.")
 
@@ -249,19 +271,40 @@ def render_analysis_tab() -> None:
                 "above": ">=", "below": "<=",
                 "change_up": "↑%>=", "change_down": "↓%>=",
                 "volume_above": "Vol>=",
+                "ma50_below": "cắt xuống TB 50 phiên", "ma50_above": "cắt lên TB 50 phiên",
             }
-            for i, a in enumerate(_active_alerts):
-                _lbl = _cond_labels.get(a["condition"], "?")
-                st.markdown(
-                    f"<span style='color:{_T['link']};font-weight:600'>{a['ticker']}</span> "
-                    f"<span style='color:{_T['text_muted']};font-size:11px'>"
-                    f"{_lbl} {a['target']:,.1f}</span>",
-                    unsafe_allow_html=True,
-                )
+            # Khoá nút theo alert, không theo thứ tự: danh sách có thể đổi giữa lúc vẽ và lúc bấm.
+            for _key, a in {alert_key(a): a for a in _active_alerts}.items():
+                _lbl, _tgt = _cond_labels.get(a.get("condition"), "?"), a.get("target")
+                if a.get("condition") not in MA50:
+                    _lbl += f" {_tgt:,.1f}" if isinstance(_tgt, (int, float)) else f" {html.escape(str(_tgt))}"
+                if a.get("note"):
+                    _lbl += f" · {html.escape(str(a['note']))}"
+                _row, _del = st.columns([5, 1])
+                with _row:
+                    st.markdown(
+                        f"<span style='color:{_T['link']};font-weight:600'>"
+                        f"{html.escape(str(a.get('ticker') or '?'))}</span> "
+                        f"<span style='color:{_T['text_muted']};font-size:11px'>"
+                        f"{_lbl}</span>",
+                        unsafe_allow_html=True,
+                    )
+                with _del:
+                    _clicked = st.button("🗑", key=f"alert_del_{_key}", help="Xoá cảnh báo này")
+                if _clicked:
+                    # Đọc LẠI file như nút Tạo: alert vừa bắn / vừa thêm không được bị bản chụp ghi đè.
+                    try:
+                        _on_disk = load_alerts()
+                    except (OSError, ValueError) as _e:
+                        st.error(f"Không đọc lại được `{ALERTS_PATH}` ({_e}) — chưa xoá gì.")
+                    else:
+                        if save_alerts([x for x in _on_disk if alert_key(x) != _key]):
+                            st.rerun()
+                        st.error(f"Không lưu được `{ALERTS_PATH}` — chưa xoá gì.")
 
         # Clear fired alerts
         if _fired_alerts:
-            if st.button(f"🗑 Xoá {len(_fired_alerts)} alerts đã triggered",
+            if st.button(f"🗑 Xoá {len(_fired_alerts)} alert đã kích hoạt / hết hạn",
                          key="alert_clear", use_container_width=True):
                 # Đọc LẠI file: `_alert_checker` có thể vừa bắn + lưu alert sau bản chụp
                 # ở trên — ghi `_active_alerts` cũ là trả nó về "chưa bắn", Telegram bắn lại.
@@ -270,7 +313,9 @@ def render_analysis_tab() -> None:
                 except (OSError, ValueError) as _e:
                     st.error(f"Không đọc lại được `{ALERTS_PATH}` ({_e}) — chưa xoá gì.")
                 else:
-                    if save_alerts([a for a in _on_disk if not a.get("fired")]):
+                    from vnstock_price_alerts import is_expired
+                    if save_alerts([a for a in _on_disk
+                                    if not a.get("fired") and not is_expired(a)]):
                         st.rerun()
                     st.error(f"Không lưu được `{ALERTS_PATH}` — chưa xoá gì.")
 
@@ -601,8 +646,9 @@ def render_analysis_tab() -> None:
     if _live_on:
         @st.fragment(run_every=10)
         def _alert_checker():
+            from vnstock_price_alerts import live_checkable, merge_fired
             try:
-                _al = load_alerts()
+                _al = [a for a in load_alerts() if live_checkable(a)]
             except (OSError, ValueError) as e:
                 # Không gửi, không ghi: lưu lúc này = đè file hỏng; sidebar đã báo lỗi
                 log.warning("Bỏ qua kiểm alert — không đọc được %s: %s", ALERTS_PATH, e)
@@ -640,15 +686,7 @@ def render_analysis_tab() -> None:
                     st.session_state["_alert_save_fails"] = (
                         st.session_state.get("_alert_save_fails", 0) + 1)
                 else:
-                    def _key(a):
-                        return (a.get("ticker"), a.get("condition"), a.get("target"),
-                                a.get("created_at"))
-                    _shot = {_key(a): a for a in _fresh}
-                    _fields = ("fired", "fired_at", "fired_price", "message")
-                    _saved = save_alerts([
-                        {**a, **{k: _shot[_key(a)][k] for k in _fields}}
-                        if _key(a) in _shot and not a.get("fired") else a
-                        for a in _on_disk])
+                    _saved = save_alerts(merge_fired(_on_disk, _fresh))
                     st.session_state["_alert_save_fails"] = (
                         0 if _saved else st.session_state.get("_alert_save_fails", 0) + 1)
                 for a in _fresh:
@@ -854,6 +892,18 @@ def render_analysis_tab() -> None:
         except Exception as _e:
             _ui.show_error(f"Không vẽ được biểu đồ khung {tf} ({len(chart_df):,} nến) — thử "
                            "khung khác hoặc bấm 🔄 để tải lại.", _e)
+
+    # ── Khối ngoại của mã: chỉ đọc đệm lượt tối để lại, không gọi mạng ───────────
+    from vnstock_foreign_flow import ticker_foreign_series
+    _nn_rows, _nn_missing = st.cache_data(ttl=600, show_spinner=False)(ticker_foreign_series)(
+        ticker, df["time"])
+    if _nn_rows:
+        st.caption(foreign_flow_line(_nn_rows, _nn_missing))
+        if len(_nn_rows) > 1 and any(v for _, v in _nn_rows):
+            _nn = {**dict(_nn_rows), **dict.fromkeys(_nn_missing)}    # phiên thiếu = chỗ hở
+            _nn_cum = pd.Series(_nn, dtype=float, name="Cộng dồn (tỷ)").sort_index().cumsum().round(1)
+            _nn_cum.index = pd.DatetimeIndex(_nn_cum.index, name="Phiên")
+            st.line_chart(_nn_cum, height=160, color=_T["accent"], y_label="Cộng dồn (tỷ)")
 
     st.markdown("---")
 
@@ -1322,6 +1372,30 @@ def page_title(ticker: str, company_name: str, exchange: str,
     chỉ in mã, không "VN30F1M — VN30F1M"."""
     title = f"{ticker} — {company_name}" if company_name and company_name != ticker else ticker
     return title, " · ".join(p for p in (exchange, industry) if p) or None
+
+
+def foreign_flow_line(rows: list, missing: list) -> str:
+    """Câu khối ngoại của một mã từ `vnstock_foreign_flow.ticker_foreign_series` (`rows` không rỗng).
+
+    "Phiên liền" đếm lùi từ phiên mới nhất, dừng ở phiên đổi chiều, bằng 0 hay THIẾU đệm (không
+    biết thì không nối chuỗi). LUÔN ghi số tới phiên nào: trong phiên chart đã có bar hôm nay, và mã
+    ngừng có bar (bị cách ly) thì chuỗi cũ sẽ đọc thành chuyện hôm nay."""
+    nets = {**dict(rows), **dict.fromkeys(missing)}
+    as_of, latest = rows[-1]
+    streak = 0
+    for d in sorted(nets, reverse=True):
+        if nets[d] is None or nets[d] * latest <= 0:
+            break
+        streak += 1
+    if not streak:
+        now = "phiên gần nhất không mua bán ròng"
+    else:
+        now = ("mua ròng " if latest > 0 else "bán ròng ") + (
+            f"{streak} phiên liền" if streak > 1 else "phiên gần nhất")
+    total = round(sum(v for _, v in rows), 1)
+    return (f"Khối ngoại đến phiên {as_of:%d/%m}: {now}, "
+            f"{len(nets)} phiên {f'{total:+,.1f}' if total else '0.0'} tỷ".replace("-", "−")
+            + (f" (thiếu dữ liệu {len(missing)} phiên)" if missing else ""))
 
 
 def composite_score(tech_score: float, fund_score: float | None) -> tuple[float, str]:

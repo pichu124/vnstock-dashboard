@@ -902,14 +902,9 @@ def load_live_quote(ticker: str) -> dict | None:
 # ═════════════════════════════════════════════════════════════════════════════
 
 def load_alerts() -> list[dict]:
-    """Thiếu file ⇒ ``[]`` (hợp lệ). File hỏng/không đọc được ⇒ raise
-    (OSError/ValueError) — caller phải chặn ghi, không coi là chưa có alert."""
-    if not ALERTS_PATH.exists():
-        return []
-    alerts = json.loads(ALERTS_PATH.read_text(encoding="utf-8"))
-    if not isinstance(alerts, list) or not all(isinstance(a, dict) for a in alerts):
-        raise ValueError(f"không phải danh sách alert (list of dict): {type(alerts).__name__}")
-    return alerts
+    """Đọc chặt chung với tin tối (`vnstock_price_alerts.load`): hỏng ⇒ raise, không trả []."""
+    from vnstock_price_alerts import load
+    return load(ALERTS_PATH)
 
 
 def save_alerts(alerts: list[dict]) -> bool:

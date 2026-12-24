@@ -500,7 +500,9 @@ def _run_alert_sidebar(alert_env, **session):
     start = next(i for i, n in enumerate(side.body) if "Cảnh báo giá" in ast.unparse(n))
     st = _fake_streamlit()
     st.button = lambda label, key=None, **k: key == "alert_create" and not k.get("disabled")
-    st.text_input = lambda label, **k: "VCB" if k.get("key") == "alert_ticker" else ""
+    st.text_input = lambda label, **k: {"alert_ticker": "VCB",
+                                        "alert_note": "xem lại"}.get(k.get("key"), "")
+    st.date_input = lambda label, **k: k["value"]
     st.number_input = lambda label, **k: 25.0 if k.get("key") == "alert_target" else 0
 
     def _rerun():
@@ -562,9 +564,9 @@ def test_alert_checker_on_corrupt_file_sends_nothing_and_writes_nothing(alert_en
 # Gửi Telegram mất vài giây: file có thể đổi giữa lần đọc đầu fragment và lúc lưu.
 
 _ALERT_A = {"ticker": "VCB", "condition": "above", "target": 25.0, "fired": False,
-            "created_at": "2026-10-16T09:00:00"}
+            "created_at": "2026-10-16T09:00:00", "expires": "2099-01-01"}
 _ALERT_B = {"ticker": "HPG", "condition": "below", "target": 20.0, "fired": False,
-            "created_at": "2026-10-16T09:00:05"}
+            "created_at": "2026-10-16T09:00:05", "expires": "2099-01-01"}
 
 
 def _alert_checker_sending(alert_env, while_sending):

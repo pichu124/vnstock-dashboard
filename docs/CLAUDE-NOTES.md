@@ -7011,6 +7011,33 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 📒 U92. DANH MỤC GÓI 2 — hạn quyền mua, cảnh báo giá mỗi tối, nội bộ đăng ký bán, cổ phiếu ở giữa (24/12)
+
+Nối vào tin tối và trang Danh mục của gói 1 (U91). Nguồn quyền mua và nội bộ `vnstock_holdings_feed.py` (connector SSI), câu chữ
+`vnstock_holdings_lines.py`, cảnh báo giá `vnstock_price_alerts.py`, cổ phiếu ở giữa ở `vnstock_runner.py`, khối ngoại từng mã ở
+`vnstock_foreign_flow.py`. Dạng file và khoá: `docs/KIEN-TRUC.md`.
+
+**Đo thật trên SSI (24/12):** lọc `eventCode`/`exchange` có thể trả rỗng mà vẫn "ok" ⇒ hỏi từng mã, không lọc, tự nhặt theo tiêu
+đề. "Kết quả giao dịch" không phải "đăng ký". Trong hạn đăng ký thì `issue_date` = ngày GDKHQ nên hai lượt 1 tháng phủ đủ.
+
+**Luật của U91 áp cho cảnh báo giá.** Hai lượt soát mô phỏng khoảng 3,000 cảnh báo rồi dựng lại từng lỗi. Đáng nhớ:
+- Câu "không cảnh báo giá nào bị chạm" chỉ được in khi MỌI cảnh báo đang chờ đã so với chính phiên này (`unchecked` rỗng).
+  Bản đầu chỉ xét mã thiếu giá một phiên, mã thiếu từ hai phiên thì thành yên tâm giả.
+- Cảnh báo hết hạn mà phiên cuối chưa có giá chốt thì chờ thêm tối đa 14 ngày, sau đó tin nói rõ là chưa so được.
+- Mức gõ trước 9:00 đúng ngày không hưởng quyền: không biết theo giá trước hay sau quyền ⇒ form không nhận.
+- So bù qua một cổ tức nhỏ hơn 1.2%: updater ghi đè đúng bar cuối cũ bằng giá đã trừ ⇒ bar đó có hai cách đọc. Hai cách cho hai
+  kết quả thì in cả hai giá, không khẳng định. Áp cho cả so bù mức cắt lỗ (`_stop_on`).
+  Cộng ngược cổ tức xong phải làm tròn về bước giá, không thì giá đúng bằng mức thành thủng mức 5 đồng.
+- Trang Live bắn khi sổ chưa biết ngày quyền, hay khi kho chưa có giá chốt của ngày đó: báo kèm chữ nghi, nhớ mốc `before`, có
+  thêm dữ liệu thì xét lại và đính chính "Trang Live báo nhầm…". Chờ tối đa 14 ngày (quá một kỳ Tết), hết chờ thì nói một câu.
+- `feed_failed` là DANH SÁCH phần đang hỏng, không phải một cờ: một mã hỏng kéo dài từng che luôn lần connector chết hẳn.
+- Hạn cuối của quyền mua so với PHIÊN đang báo, không so với ngày chạy: lượt chạy bù 08:20 sáng ngày hạn cuối vẫn phải nhắc.
+
+**Test:** `write_text` thiếu `encoding` xanh ở cloud, đỏ trên Windows (test đỏ = mất tin tối); ngày hết hạn chép cứng trong test sẽ
+tự đỏ khi tới ngày. Cả hai do người soát chạy với bảng mã cp1252 và đồng hồ giả bắt được.
+**Còn hở, chấp nhận:** `holdings_note.json` bị khoá CẢ tối thì một lần Live chạm có thể được nhắc lại tối sau (đầu tin có cảnh báo);
+đếm "còn N phiên" chưa biết Tết và nghỉ bù; cảnh báo còn nghi thì tối nào cũng nhắc tới khi đặt lại hoặc hết hạn.
+
 # 📒 U91. DANH MỤC GÓI 1 — tin tối, kế hoạch thoát, tập trung, nút Bán, cờ của Sở (24/12)
 
 Nguồn đề xuất: `docs/research/DE-XUAT-TINH-NANG-2026-12.md`. Lõi `vnstock_holdings.py`, tin `vnstock_holdings_note.py`, cờ

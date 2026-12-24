@@ -18,12 +18,15 @@ import vnstock_doctor as doc
 import vnstock_events as ev
 import vnstock_exchange_status as es
 import vnstock_holdings as h
+import vnstock_holdings_feed as hf
 import vnstock_holdings_note as hn
 import vnstock_ops_alerts as ops
 import vnstock_parquet_io as pio
+import vnstock_price_alerts as pa
 import vnstock_rollup as vr
 import vnstock_strategy as vs
 import vnstock_vn30 as vn30
+from tests.test_holdings_feed import MSB, PVC, _deal
 from vnstock_telegram import _sanitize_html
 
 REPO = Path(__file__).resolve().parent.parent
@@ -36,6 +39,7 @@ _BANK, _BROKER = "Ngân hàng", "Chứng khoán & Đầu tư tài chính"
 @pytest.fixture(autouse=True)
 def _hermetic(tmp_path, monkeypatch):
     monkeypatch.setenv(hn.ENV_SWITCH, "1")
+    monkeypatch.setenv(hf.ENV_SWITCH, "1")
     monkeypatch.setenv("COMPUTERNAME", "PICHU")
     monkeypatch.setattr(h, "_READ_PAUSE", 0)
     monkeypatch.setattr(pio, "_REPLACE_BACKOFF", 0)
@@ -661,6 +665,45 @@ def test_a_missed_session_on_an_unknown_basis_names_both_levels(tmp_path):
     _events(("GMD", "2026-12-25", BONUS))
     line = _gap(tmp_path, lots=[_lot("GMD")], plans={"GMD": _plan(78_000.0)})[1]
     assert "GMD đóng cửa 60.00 phiên 24/12, dưới mức cắt lỗ 78.00" in line and "52.00" in line and "25/12" in line
+
+
+_CASH_200 = "Trả cổ tức bằng tiền mặt, 200 đồng/CP"
+
+
+@pytest.mark.parametrize("anchor", [None, {"date": "2026-12-23", "close": 25.0}])
+def test_a_missed_close_reduced_by_a_later_small_dividend_is_not_called_a_breach(tmp_path, anchor):
+    """Chốt 24,600 phiên 24/12, tin mất; 25/12 trả cổ tức 200 đ nên updater ghi đè bar 24/12 thành 24,400."""
+    _events(("SSI", "2026-12-25", _CASH_200))
+    lines = _gap(tmp_path, plans={"SSI": _plan(anchor=anchor)}, d23=25.0, d24=24.4, d25=24.65)
+    assert ("SSI đóng cửa 24.40 hay 24.60 phiên 24/12 tuỳ kho đã trừ cổ tức sau đó chưa, mức cắt lỗ 24.50 "
+            "(hôm đó chưa gửi được tin).") in lines[1]
+    assert "dưới mức" not in "\n".join(lines) and QUIET not in lines
+
+
+def test_a_missed_close_exactly_at_the_stop_survives_the_rounding_of_the_dividend(tmp_path):
+    """Chốt đúng 24,500 = mức; trừ cổ tức 155 đ kho ghi 24.34, cộng ngược ra 24,495: không phải thủng mức."""
+    _events(("SSI", "2026-12-25", "Trả cổ tức bằng tiền mặt, 155 đồng/CP"))
+    lines = _gap(tmp_path, plans={"SSI": _plan(anchor={"date": "2026-12-23", "close": 25.0})},
+                 d23=25.0, d24=24.34, d25=24.65)
+    assert "24.34 hay 24.50 phiên 24/12" in lines[1] and "dưới mức" not in lines[1]
+
+
+def test_a_missed_close_below_the_stop_either_way_is_a_plain_breach(tmp_path):
+    _events(("SSI", "2026-12-25", _CASH_200))
+    lines = _gap(tmp_path, plans={"SSI": _plan(anchor={"date": "2026-12-23", "close": 25.0})},
+                 d23=25.0, d24=24.2, d25=24.65)
+    assert "SSI đóng cửa 24.20 phiên 24/12, dưới mức cắt lỗ 24.50" in lines[1] and "tuỳ kho" not in lines[1]
+
+
+def test_a_sure_missed_breach_is_told_before_a_doubtful_one(tmp_path):
+    """22/12 thủng thật, 24/12 chưa rõ: nói phiên chắc chắn, không gộp phiên chưa rõ vào chữ "cũng dưới mức"."""
+    _events(("SSI", "2026-12-25", _CASH_200))
+    plans = {"SSI": _plan(anchor={"date": "2026-12-21", "close": 25.0})}
+    line = _gap(tmp_path, last="2026-12-21", plans=plans, d21=25.0, d22=24.0, d23=25.0, d24=24.4, d25=24.65)[1]
+    assert "SSI đóng cửa 24.00 phiên 22/12, dưới mức cắt lỗ 24.50" in line and "cũng dưới mức" not in line.lower()
+    _meta(tmp_path, "holdings_note", {"close": "2026-12-21"})
+    line = _gap(tmp_path, last="2026-12-21", plans=plans, d21=25.0, d22=25.0, d23=24.4, d24=24.4, d25=24.65)[1]
+    assert "24.40 hay 24.60 phiên 24/12" in line and "ũng chưa rõ phiên 23/12" in line
 
 
 def test_a_missed_bar_that_may_be_intraday_can_alarm_but_not_clear(tmp_path):
@@ -1445,6 +1488,555 @@ def test_an_old_or_missing_calendar_is_said(calm):
     assert any("Chưa có lịch quyền" in x for x in _night(calm, force=True)[1])
 
 
+# ── Cảnh báo giá ─────────────────────────────────────────────────────────────
+
+BOTH_QUIET = "Không mã nào đóng cửa dưới mức cắt lỗ, không cảnh báo giá nào bị chạm."
+
+
+def _alert(ticker, condition, target=0.0, made="2026-12-23T19:30:00", expires="2027-03-23", **rest):
+    return {"ticker": ticker, "condition": condition, "target": target, "fired": False, "created_at": made,
+            "note": "", "expires": expires, **rest}
+
+
+def _alerts(wh, *alerts):
+    _meta(wh, "price_alerts", list(alerts))
+
+
+def _on_file(wh):
+    return pa.load(pa.alerts_path(wh))
+
+
+def test_a_price_alert_comes_right_after_the_stop_lines_and_is_told_once(calm):
+    _prices(calm, "SSI", 25.0, 23.9)
+    _hold(calm, _lot("SSI"), _lot("FPT", 100, 90_000.0),
+          plans={"SSI": _plan(), "FPT": _plan(80_000.0, order=False)})
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    lines = _night(calm)[1]
+    assert lines[1].startswith("<b>Cần quyết định</b>: SSI đóng cửa 23.90, dưới mức cắt lỗ 24.50")
+    assert lines[2].startswith("Chưa có lệnh cắt lỗ")
+    assert lines[3] == "FPT đóng cửa 100.00, lên tới mức báo 99.00 đặt ngày 23/12."
+    assert not any("cảnh báo giá nào" in x or x == QUIET for x in lines)
+    assert [a["fired"] for a in _on_file(calm)] == [True] and _state(calm)["alerts_checked"]
+    assert not any("mức báo" in x or "Đã chạm" in x for x in _next(calm, 25))
+
+
+def test_an_alert_whose_note_never_left_is_told_the_next_evening(calm):
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    with pytest.raises(RuntimeError):
+        hn.run(calm, S, NOW, send=_down, sleep=lambda s: None)
+    assert _on_file(calm)[0]["fired"] is False and _state(calm)["alerts_checked"] == {}
+    assert ("<b>Cần quyết định</b>: FPT ngày 24/12 đóng cửa 100.00, lên tới mức báo 99.00 đặt ngày 23/12."
+            in _next_series(calm))
+
+
+def _next_series(wh):
+    _series(wh, "SSI", d23=25.0, d24=25.5, d25=25.5)
+    _series(wh, "FPT", d23=100.0, d24=100.0, d25=98.0)
+    return _night(wh, session=date(2026, 12, 25), now=datetime(2026, 12, 25, 19))[1]
+
+
+def test_untouched_alerts_join_the_all_clear(calm):
+    _alerts(calm, _alert("FPT", "above", 120_000.0), _alert("VNINDEX", "below", 1_700.0))
+    assert _night(calm)[1][1:] == [BOTH_QUIET]
+
+
+def test_a_touched_alert_does_not_hide_that_the_stops_are_fine(calm):
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    lines = _night(calm)[1]
+    assert lines[1] == QUIET and lines[2].startswith("<b>Cần quyết định</b>: FPT đóng cửa 100.00")
+
+
+def test_a_broken_stop_is_not_introduced_by_calm_alerts(calm):
+    _prices(calm, "SSI", 25.0, 23.9)
+    _alerts(calm, _alert("FPT", "above", 120_000.0))
+    assert _night(calm)[1][1].startswith("<b>Cần quyết định</b>: SSI đóng cửa 23.90, dưới mức cắt lỗ 24.50")
+
+
+def test_untouched_alerts_without_any_stop_only_speak_for_themselves(calm):
+    _hold(calm, _lot("SSI"))
+    _alerts(calm, _alert("FPT", "above", 120_000.0))
+    assert _night(calm)[1][1:] == ["Không cảnh báo giá nào bị chạm.", "Chưa đặt mức cắt lỗ: SSI."]
+
+
+def test_an_alert_still_waiting_for_its_price_is_not_called_untouched(calm):
+    """Bar VN-Index hay về trễ một phiên: chưa so được thì nói tên, tối sau so bù."""
+    _alerts(calm, _alert("FPT", "above", 120_000.0), _alert("VNINDEX", "below", 1_795.0),
+            _alert("HPG", "below", 20_000.0))
+    _series(calm, "VNINDEX", d22=1800.0, d23=1800.0)
+    _series(calm, "HPG", d22=27.0, d23=27.0)
+    assert _night(calm)[1][1:] == [
+        QUIET, "Chưa có giá phiên này để so cảnh báo giá: VNINDEX, HPG, tối sau kiểm bù."]
+    _series(calm, "VNINDEX", d22=1800.0, d23=1800.0, d24=1791.0)
+    assert any("VNINDEX ngày 24/12 đóng cửa 1,791.00" in x for x in _next(calm, 25))
+
+
+def test_an_index_bar_that_is_late_as_usual_is_not_repeated_every_evening(calm):
+    """Tiêu đề đã nói VN-Index chưa có số: khỏi thêm một dòng mỗi tối, câu yên ổn chỉ nói về cổ phiếu."""
+    index = _alert("VNINDEX", "below", 1_600.0)
+    _alerts(calm, _alert("FPT", "above", 120_000.0), index)
+    _series(calm, "VNINDEX", d22=1800.0, d23=1800.0)
+    lines = _night(calm)[1]
+    assert "VN-Index chưa có số" in lines[0] and lines[1:] == [
+        "Không mã nào đóng cửa dưới mức cắt lỗ, không cảnh báo giá cổ phiếu nào bị chạm."]
+    _alerts(calm, index)                                        # không cảnh báo cổ phiếu nào được so: đừng nói gì
+    assert _night(calm, force=True)[1][1:] == [QUIET]
+
+
+def test_an_index_two_sessions_behind_is_named(calm):
+    _series(calm, "SSI", d22=25.0, d23=25.0, d24=25.5)
+    _series(calm, "VCB", d22=60.0, d23=60.0, d24=60.0)
+    _series(calm, "VNINDEX", d21=1800.0, d22=1800.0)
+    _alerts(calm, _alert("FPT", "above", 120_000.0), _alert("VNINDEX", "below", 1_600.0, made="2026-12-21T09:00:00"))
+    assert _night(calm)[1][1:] == [
+        QUIET, "Cảnh báo giá chưa kiểm được vì thiếu giá: VNINDEX (giá mới nhất 22/12)."]
+
+
+def _two_behind(wh):
+    """HPG có cảnh báo mà thiếu giá hai phiên 23 và 24/12."""
+    _series(wh, "VCB", d22=60.0, d23=60.0, d24=60.0)
+    _series(wh, "HPG", d21=27.0, d22=27.0)
+    _alerts(wh, _alert("FPT", "above", 120_000.0), _alert("HPG", "below", 20_000.0, made="2026-12-21T09:00:00"))
+
+
+def test_an_alert_that_missed_two_sessions_is_not_called_untouched(calm):
+    _two_behind(calm)
+    assert _night(calm)[1][1:] == [QUIET, "Cảnh báo giá chưa kiểm được vì thiếu giá: HPG (giá mới nhất 22/12)."]
+
+
+def test_the_all_clear_does_not_cover_an_alert_whose_line_was_cut(calm, monkeypatch):
+    _two_behind(calm)
+    _hold(calm, _lot("SSI"), _lot("FPT", 100, 90_000.0), _lot("VCB"), plans={"SSI": _plan(), "FPT": _plan(80_000.0)})
+    monkeypatch.setattr(hn, "MAX_LINES", 3)
+    assert _night(calm)[1][1:] == [QUIET, "Còn 2 dòng nữa ở trang Danh mục."]
+
+
+def test_an_average_alert_without_enough_sessions_never_joins_the_all_clear(calm):
+    _alerts(calm, _alert("FPT", "above", 120_000.0), _alert("SSI", "ma50_below"))
+    assert _night(calm)[1][1] == QUIET                           # tối đầu nói "chưa đủ 51 phiên"
+    lines = _next_series(calm)
+    assert lines[1:] == [QUIET]                                  # tối sau không nhắc, cũng không gọi là yên
+
+
+def _locked_while_read(monkeypatch, reads):
+    """`reads` lần đọc holdings_note.json đầu tiên bị khoá."""
+    real, calls = Path.read_text, []
+
+    def locked(self, *a, **k):
+        if self.name == "holdings_note.json" and len(calls) < reads:
+            calls.append(1)
+            raise PermissionError("Dropbox đang giữ file")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", locked)
+
+
+@pytest.mark.parametrize("reads,status", [(h._READ_TRIES, "sent"), (99, "sent_unmarked")])
+def test_alerts_told_while_the_mark_was_locked_are_not_told_again(calm, monkeypatch, reads, status):
+    """Khoá lúc đọc rồi mở, hay khoá cả tối: tối sau không nói lại thành "Đã chạm trong phiên … lúc 15:00"."""
+    touched = _alert("FPT", "above", 99_000.0)
+    waits = _alert("SSI", "below", 20_000.0, made="2026-12-22T19:00:00")
+    live = _alert("SSI", "above", 25_400.0, fired=True, fired_at="2026-12-24T10:12:00", fired_price=25_400.0)
+    _alerts(calm, touched, waits, live)
+    old = {pa.alert_key(a): "2026-12-23" for a in (touched, waits)}
+    _meta(calm, "holdings_note", {"close": "2026-12-23", "checked": {"*": "2026-12-23"}, "alerts_checked": old})
+    with monkeypatch.context() as m:
+        _locked_while_read(m, reads)
+        got, lines = _night(calm)
+    assert got == status and any("mức báo 99.00" in x for x in lines) and any("lúc 10:12" in x for x in lines)
+    if status == "sent":                                         # chưa báo gì về nó: giữ mốc trong file
+        assert _state(calm)["alerts_checked"][pa.alert_key(waits)] == "2026-12-23"
+    lines = "\n".join(_next_series(calm))
+    assert "lúc 15:00" not in lines and "mức báo" not in lines
+    assert ("lúc 10:12" in lines) is (status == "sent_unmarked")   # khoá cả tối: không còn chỗ nào ghi là đã nhắc
+
+
+def test_an_alert_on_a_ticker_without_a_final_price_waits(calm):
+    """HPG không nằm trong danh mục: nút 📥 để lại bar dở 24.0, tối updater không lấy được mã này."""
+    _prices(calm, "HPG", 27.0, 24.0)
+    _failed(calm, "HPG", covered="2026-12-24")
+    _alerts(calm, _alert("HPG", "below", 25_000.0))
+    assert "Chưa có giá phiên này để so cảnh báo giá: HPG, tối sau kiểm bù." in _night(calm)[1]
+    assert _on_file(calm)[0]["fired"] is False
+
+
+def test_alerts_are_left_alone_while_prices_are_not_final(calm):
+    _synced(calm, "2026-12-23")
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    before = _on_file(calm)
+    status, lines = _night(calm, force=True)
+    assert status == "sent" and "Giá phiên này chưa chốt nên chưa kiểm cảnh báo giá, tin sau kiểm bù." in lines
+    assert "mức báo" not in "\n".join(lines)
+    assert _on_file(calm) == before and _state(calm)["alerts_checked"] == {}
+    _alerts(calm, {**_alert("FPT", "above", 99_000.0), "fired": True, "fired_at": "2026-12-01T15:00:00"})
+    assert not any("cảnh báo giá" in x for x in _night(calm, force=True)[1])                # không có gì đang chờ
+
+
+def test_a_cut_alert_line_is_not_marked_and_comes_back(calm, monkeypatch):
+    _alerts(calm, _alert("FPT", "above", 120_000.0, expires="2026-12-20"))
+    monkeypatch.setattr(hn, "MAX_LINES", 1)
+    assert not any("hết hạn" in x for x in _night(calm)[1])
+    assert "expired" not in _on_file(calm)[0]
+    monkeypatch.setattr(hn, "MAX_LINES", 10)
+    assert any("Cảnh báo giá hết hạn, thôi kiểm: FPT &gt;= 120.00." in x for x in _next(calm, 25))
+    assert _on_file(calm)[0]["expired"] is True
+
+
+def test_a_cut_note_about_a_short_price_history_comes_back(calm, monkeypatch):
+    _alerts(calm, _alert("FPT", "ma50_below"))
+    monkeypatch.setattr(hn, "MAX_LINES", 1)
+    assert not any("51 phiên" in x for x in _night(calm)[1])
+    monkeypatch.setattr(hn, "MAX_LINES", 10)
+    assert any("Chưa so được vì chưa đủ 51 phiên giá: FPT" in x for x in _next(calm, 25))
+    assert not any("51 phiên" in x for x in _next(calm, 28))
+
+
+def test_a_crash_in_the_alert_check_keeps_the_stop_lines_and_the_old_marks(calm, monkeypatch):
+    _prices(calm, "SSI", 25.0, 23.9)
+    _meta(calm, "holdings_note", {"close": "2026-12-23", "alerts_checked": {"k": "2026-12-23"}})
+    monkeypatch.setattr(pa, "gather", lambda *a, **k: 1 / 0)
+    lines = _night(calm)[1]
+    assert "SSI đóng cửa 23.90" in lines[1]
+    assert "Chưa kiểm được cảnh báo giá (code lỗi ZeroDivisionError)." in lines[2:]
+    assert _state(calm)["alerts_checked"] == {"k": "2026-12-23"}
+
+
+def test_a_sent_note_whose_alert_mark_cannot_be_saved_is_still_a_sent_note(calm, monkeypatch, capsys):
+    def locked(*a):
+        raise PermissionError("Dropbox đang giữ file")
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    monkeypatch.setattr(pa, "save_printed", locked)
+    assert _night(calm)[0] == "sent" and _state(calm)["close"] == "2026-12-24"
+    assert "price_alerts.json" in capsys.readouterr().out
+
+
+def test_an_unreadable_portfolio_does_not_pass_the_alerts_off_as_checked(calm):
+    _alerts(calm, _alert("FPT", "above", 99_000.0))
+    _prices(calm, "ACB", 23.0, 23.0)
+    _meta(calm, "portfolio", "{hỏng")
+    assert "chưa kiểm mức cắt lỗ, cảnh báo giá và hạn quyền mua" in _night(calm)[1][0]
+    assert _on_file(calm)[0]["fired"] is False and _state(calm)["alerts_checked"] == {}
+
+
+# ── Danh mục trống ───────────────────────────────────────────────────────────
+
+@pytest.fixture
+def bare(tmp_path):
+    """Không giữ mã nào; phiên 24/12 có giao dịch."""
+    _prices(tmp_path, "ACB", 23.0, 23.1)
+    _prices(tmp_path, "FPT", 100.0, 100.0)
+    _prices(tmp_path, "VNINDEX", 1800.0, 1791.0)
+    return tmp_path
+
+
+def test_a_touched_alert_is_told_even_with_an_empty_portfolio(bare):
+    _alerts(bare, _alert("FPT", "above", 99_000.0))
+    assert _night(bare) == ("sent", [
+        "<b>Danh mục trống, VN-Index −0.5%</b> (phiên 24/12)",
+        "<b>Cần quyết định</b>: FPT đóng cửa 100.00, lên tới mức báo 99.00 đặt ngày 23/12."])
+    assert _on_file(bare)[0]["fired"] is True
+    assert _night(bare) == ("already", [])
+    assert _night(bare, force=True)[1][1] == "<b>Cần quyết định</b>: Đã chạm trong phiên: FPT &gt;= 99.00 lúc 15:00."
+
+
+def test_a_quiet_evening_with_an_empty_portfolio_only_remembers_what_was_checked(bare):
+    _alerts(bare, _alert("FPT", "above", 120_000.0), _alert("VNINDEX", "below", 1_600.0))
+    _series(bare, "VNINDEX", d22=1800.0, d23=1800.0)                       # trễ một phiên: tối nào cũng vậy
+    assert _night(bare) == ("empty", [])
+    st = _state(bare)
+    assert [k.split("|")[0] for k in st["alerts_checked"]] == ["FPT"] and st["close"] is None
+    _prices(bare, "ACB", 23.0, 23.1, last="2026-12-25", before="2026-12-24")
+    _series(bare, "VNINDEX", d22=1800.0, d23=1800.0, d24=1590.0)
+    lines = _night(bare, session=date(2026, 12, 25))[1]
+    assert "VNINDEX ngày 24/12 đóng cửa 1,590.00" in lines[1]
+
+
+@pytest.mark.parametrize("target,status", [(120_000.0, "empty"), (99_000.0, "sent")])
+def test_a_portfolio_file_missing_for_one_evening_does_not_lose_that_session(calm, target, status):
+    """Dropbox chưa tải xong portfolio.json tối 24/12 thì trông như danh mục trống: tối sau vẫn so bù SSI."""
+    _meta(calm, "holdings_note", {"close": "2026-12-23", "checked": {"*": "2026-12-23"}, "qty": {"SSI": 1000}})
+    _alerts(calm, _alert("FPT", "above", target))
+    lots = h.load_positions(calm)
+    _prices(calm, "ACB", 23.0, 23.0)
+    (calm / "_meta" / "portfolio.json").unlink()
+    assert _night(calm)[0] == status
+    assert _state(calm)["checked"] == {"*": "2026-12-23"} and _state(calm)["qty"] == {"SSI": 1000}
+    h.save_positions(calm, lots)
+    _series(calm, "SSI", d23=25.0, d24=24.0, d25=25.0)
+    _series(calm, "FPT", d23=100.0, d24=100.0, d25=100.0)
+    lines = _night(calm, session=date(2026, 12, 25), now=datetime(2026, 12, 25, 19))[1]
+    assert "SSI đóng cửa 24.00 phiên 24/12, dưới mức cắt lỗ 24.50" in lines[1]
+
+
+def test_a_crash_in_the_alert_check_is_told_even_with_an_empty_portfolio(bare, monkeypatch):
+    _alerts(bare, _alert("FPT", "above", 120_000.0))
+    monkeypatch.setattr(pa, "gather", lambda *a, **k: 1 / 0)
+    assert _night(bare)[1][1:] == [
+        "<b>Cần quyết định</b>: Chưa kiểm được cảnh báo giá (code lỗi ZeroDivisionError)."]
+
+
+@pytest.mark.parametrize("locked", [range(1, h._READ_TRIES + 1), range(2, 99)], ids=["dau", "cat"])
+def test_a_locked_mark_is_left_alone_on_a_quiet_evening(bare, monkeypatch, locked):
+    """Dropbox khoá file mốc: mốc thật (còn nợ phiên 23/12) không được thay bằng mốc của lượt đọc hụt."""
+    _alerts(bare, _alert("FPT", "above", 120_000.0))
+    _meta(bare, "holdings_note", {"close": "2026-12-22", "alerts_checked": {"k": "2026-12-22"}})
+    before, real, reads = _state(bare), Path.read_text, []
+
+    def flaky(self, *a, **k):
+        if self.name == "holdings_note.json":
+            reads.append(1)
+            if len(reads) in locked:
+                raise PermissionError("Dropbox đang giữ file")
+        return real(self, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", flaky)
+        assert _night(bare) == ("empty", [])
+    assert _state(bare) == before
+
+
+def test_a_dry_run_with_an_empty_portfolio_writes_nothing(bare):
+    _alerts(bare, _alert("FPT", "above", 120_000.0))
+    assert _night(bare, dry_run=True)[0] == "empty"
+    assert not (bare / "_meta" / "holdings_note.json").exists()
+
+
+@pytest.mark.parametrize("alerts,status", [((), "empty"), ((_alert("FPT", "above", 99_000.0),), "not_final")])
+def test_prices_not_final_matter_to_an_empty_portfolio_only_when_an_alert_waits(bare, alerts, status):
+    """`not_final` sau sync được báo là "tin chưa gửi được": không có gì để gửi thì đừng báo."""
+    _synced(bare, "2026-12-23")
+    if alerts:
+        _alerts(bare, *alerts)
+    assert _night(bare) == (status, [])
+    assert not any("cảnh báo giá" in x for x in _night(bare, force=True)[1])
+    if alerts:
+        assert _on_file(bare)[0]["fired"] is False
+    assert not (bare / "_meta" / "holdings_note.json").exists()
+
+
+def test_a_failing_rights_check_alone_is_no_reason_to_write_to_an_empty_portfolio(bare):
+    """Không gửi thì cũng chưa được tính là đã nói "chưa kiểm được"."""
+    h.save_sales(bare, [h.make_sale(_lot("MSB"), quantity=1000, price=12_000.0, sell_date="2026-12-15",
+                                    reason="cần tiền", now=NOW)])
+    _alerts(bare, _alert("FPT", "above", 120_000.0))
+    _feed(bare, "2026-12-24", unknown={hf.RIGHTS: "SSI báo lỗi"}, rights_ok="2026-12-23")
+    assert _night(bare) == ("empty", []) and _state(bare)["feed_failed"] == []
+
+
+def test_an_empty_portfolio_with_an_unreadable_alert_file_is_told(bare):
+    _meta(bare, "price_alerts", "{hỏng")
+    assert _night(bare)[1][1] == "<b>Cần quyết định</b>: Không đọc được file cảnh báo giá, chưa kiểm mức nào."
+
+
+def test_a_right_that_stayed_with_the_seller_is_told_with_an_empty_portfolio(bare):
+    """Bán hết MSB sau ngày không hưởng quyền: quyền mua vẫn của người bán."""
+    h.save_sales(bare, [h.make_sale(_lot("MSB"), quantity=1000, price=12_000.0, sell_date="2026-12-15",
+                                    reason="cần tiền", now=NOW)])
+    _feed(bare, "2026-12-24", rights=[MSB])
+    lines = _night(bare)[1]
+    assert lines[0].startswith("<b>Danh mục trống") and "MSB: quyền mua 100:25" in lines[1]
+
+
+# ── Quyền mua, người nội bộ đăng ký bán ──────────────────────────────────────
+
+def _feed(wh, day, rights=(), insiders=(), held=("SSI", "FPT", "MSB", "PVC"), **rest):
+    _meta(wh, "holdings_feed", {
+        **hf._EMPTY, "probe_ok_at": "2026-12-20T09:00:00", "session": day, "rights_ok": day,
+        "insider_ok": {t: day for t in held}, "rights": [hf.parse_right(r) for r in rights],
+        "insiders": [hf.parse_insider(r) for r in insiders], **rest})
+
+
+def _owner(wh, raw, now, session=None, **kw):
+    """Một tin của người giữ `raw["symbol"]`: phiên `session`, chạy lúc `now`."""
+    ticker, session = raw["symbol"], session or now.date()
+    if not (wh / "_meta" / "portfolio.json").exists():
+        _hold(wh, _lot(ticker, 12_347), plans={ticker: _plan(stop=None, reason="giữ", order=False)})
+        _limits(wh, max_position_pct=100.0, max_adv_pct=100.0)
+    d = wh / "prices" / f"ticker={ticker}" / f"year={session.year}"
+    d.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"time": pd.to_datetime([session]), "open": 12.0, "high": 12.0, "low": 12.0, "close": 12.0,
+                  "volume": 1_000_000}).to_parquet(d / "prices.parquet")
+    _feed(wh, session.isoformat(), rights=[raw])
+    status, lines = _night(wh, session=session, now=now, **kw)
+    return [x for x in lines if "quyền mua" in x]
+
+
+def _at(day: str, hour=19):
+    return datetime.fromisoformat(f"{day}T{hour:02d}:00:00")
+
+
+def test_msb_is_told_on_the_last_evening_that_leaves_two_working_days(tmp_path):
+    told = {d: _owner(tmp_path, MSB, _at(d)) for d in ("2026-12-24", "2026-12-25", "2026-12-28", "2026-12-31")}
+    assert told["2026-12-24"] == [
+        "<b>Sắp tới</b>: MSB: quyền mua 100:25 giá 10,000 đ, hạn đăng ký và nộp tiền 05/01/2027, hạn bán quyền "
+        "29/12. Không làm gì là mất quyền."]
+    assert told["2026-12-25"] == [told["2026-12-24"][0].replace("Sắp tới", "Cần quyết định")]
+    assert told["2026-12-28"] == []
+    assert told["2026-12-31"][0].startswith("<b>Cần quyết định</b>: MSB:") and "đã hết hạn bán quyền" in told[
+        "2026-12-31"][0]
+    assert set(_state(tmp_path)["told"].values()) == {"2026-12-29", "2027-01-05"}
+
+
+@pytest.mark.parametrize("day,said", [("2027-01-20", "Sắp tới"), ("2027-01-21", "Cần quyết định"),
+                                      ("2027-01-22", "Cần quyết định")])       # máy tắt tối 21/01
+def test_pvc_with_a_monday_deadline_is_a_decision_from_thursday(tmp_path, day, said):
+    assert _owner(tmp_path, PVC, _at(day))[0].startswith(f"<b>{said}</b>: PVC:")
+
+
+@pytest.mark.parametrize("now", [_at("2026-12-26", 8), _at("2026-12-28", 8)])
+def test_a_catch_up_run_counts_from_the_day_it_runs(tmp_path, now):
+    """Phiên thứ Sáu 25/12 chạy bù sáng thứ Bảy hoặc sáng thứ Hai: hạn bán quyền thứ Ba 29/12."""
+    [line] = _owner(tmp_path, MSB, now, session=date(2026, 12, 25))
+    assert line.startswith("<b>Cần quyết định</b>: MSB:") and "hạn bán quyền 29/12" in line
+
+
+@pytest.mark.parametrize("session,now,said", [
+    # tối 31/12 và 04/01 máy tắt, chạy bù 08:20 đúng ngày hạn nộp tiền
+    (date(2027, 1, 4), datetime(2027, 1, 5, 8, 20), "hạn đăng ký và nộp tiền hôm nay (05/01)"),
+    # tin thứ Sáu 25/12 mất, lượt thứ Hai chạy tới 00:20 của ngày hạn bán quyền
+    (date(2026, 12, 28), datetime(2026, 12, 29, 0, 20), "hạn bán quyền hôm nay (29/12)")])
+def test_a_note_that_leaves_on_the_deadline_day_before_the_market_is_not_too_late(tmp_path, session, now, said):
+    [line] = _owner(tmp_path, MSB, now, session=session)
+    assert line.startswith("<b>Cần quyết định</b>: MSB:") and said in line
+
+
+def test_a_right_whose_note_never_left_is_told_later(tmp_path):
+    with pytest.raises(RuntimeError):
+        _hold(tmp_path, _lot("MSB"))
+        _prices(tmp_path, "MSB", 12.0, 12.0)
+        _feed(tmp_path, "2026-12-24", rights=[MSB])
+        hn.run(tmp_path, S, NOW, send=_down, sleep=lambda s: None)
+    assert _state(tmp_path)["told"] == {}
+    assert len(_owner(tmp_path, MSB, NOW)) == 1
+    assert _night(tmp_path) == ("already", [])
+
+
+def test_a_right_told_while_the_mark_was_locked_is_not_told_again(tmp_path, monkeypatch):
+    """File mốc bị khoá lúc đọc, gửi xong thì mở lại được: giữ mốc cũ trong file, cộng thêm việc vừa nói."""
+    old = {"XYZ|cũ": "2027-01-05"}
+    _meta(tmp_path, "holdings_note", {"close": "2026-12-23", "checked": {"*": "2026-12-23"}, "told": old})
+    real, calls = Path.read_text, []
+
+    def locked(self, *a, **k):
+        if self.name == "holdings_note.json" and len(calls) < h._READ_TRIES:
+            calls.append(1)
+            raise PermissionError("Dropbox đang giữ file")
+        return real(self, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", locked)
+        assert len(_owner(tmp_path, MSB, NOW)) == 1
+    assert old.items() < _state(tmp_path)["told"].items()
+    assert _owner(tmp_path, MSB, NOW, force=True) == []
+
+
+def test_a_cut_right_is_not_marked_as_told(tmp_path, monkeypatch):
+    _hold(tmp_path, _lot("MSB"))
+    monkeypatch.setattr(hn, "MAX_LINES", 1)
+    assert _owner(tmp_path, MSB, NOW) == [] and _state(tmp_path)["told"] == {}
+    monkeypatch.setattr(hn, "MAX_LINES", 10)
+    assert len(_owner(tmp_path, MSB, NOW, force=True)) == 1
+    assert list(_state(tmp_path)["told"].values()) == ["2026-12-29", "2027-01-05"]
+
+
+SELL = _deal("SSI", "23/12/2026", "Trần C", "Chủ tịch Hội đồng Quản trị", "Bán", 3_000_000, "28/12/2026", "26/01/2027")
+SMALL = _deal("FPT", "23/12/2026", "Lê D", "Kế toán trưởng", "Bán", 10_000, "28/12/2026", "26/01/2027")
+
+
+def test_an_insider_sale_is_told_once_with_its_size(calm):
+    _feed(calm, "2026-12-24", insiders=[SELL, SMALL])
+    assert _night(calm)[1][1:] == [QUIET, (
+        "<b>Vừa đổi</b>: SSI: Trần C (Chủ tịch HĐQT) đăng ký bán 3,000,000 cp từ 28/12 đến 26/01/2027, "
+        "bằng 3.0 phiên giao dịch trung bình.")]
+    st = _state(calm)
+    _meta(calm, "holdings_note", {**st, "told": {**st["told"], "XYZ|cũ": "2026-01-05"}})
+    _feed(calm, "2026-12-25", insiders=[SELL, SMALL])
+    assert _next(calm, 25)[1:] == [QUIET]
+    assert _state(calm)["told"] == st["told"]                              # khoá quá hạn đã lâu thì dọn
+
+
+def test_losing_the_rights_check_is_told_once_until_it_works_again(calm, monkeypatch, capsys):
+    bad = {"unknown": {hf.RIGHTS: "SSI báo lỗi: <timeout>"}, "rights_ok": "2026-12-23"}
+    said = "Chưa kiểm được hạn quyền mua (chưa lấy được dữ liệu từ nguồn SSI)."
+    _feed(calm, "2026-12-24", **bad)
+    monkeypatch.setattr(hn, "MAX_LINES", 2)
+    _night(calm)
+    assert _state(calm)["feed_failed"] == []                               # dòng bị cắt thì chưa phải đã nói
+    assert "SSI báo lỗi: <timeout>" in capsys.readouterr().out             # lý do kỹ thuật nằm ở log
+    monkeypatch.setattr(hn, "MAX_LINES", 10)
+    _feed(calm, "2026-12-25", **bad)
+    assert f"<b>Vừa đổi</b>: {said}" in _next(calm, 25)
+    _feed(calm, "2026-12-28", **bad)
+    assert not any("quyền mua" in x for x in _next(calm, 28))
+    _feed(calm, "2026-12-29")
+    _prices(calm, "SSI", 25.5, 25.5, last="2026-12-29", before="2026-12-28")
+    assert _night(calm, session=D29)[0] == "sent" and _state(calm)["feed_failed"] == []
+
+
+def test_an_old_gap_of_one_ticker_does_not_hide_a_later_total_failure(calm):
+    """Tối 24/12 SSI không trả được người nội bộ của FPT, hỏng mãi không khỏi; tối 25/12 cả nguồn chết."""
+    gap = "Chưa kiểm được {} (chưa lấy được dữ liệu từ nguồn SSI)."
+    _feed(calm, "2026-12-24", unknown={"FPT": "hết giờ"}, insider_ok={"SSI": "2026-12-24", "FPT": "2026-12-23"})
+    assert "<b>Vừa đổi</b>: " + gap.format("người nội bộ đăng ký bán của FPT") in _night(calm)[1]
+    everything = {"rights_ok": "2026-12-24", "insider_ok": {"SSI": "2026-12-24", "FPT": "2026-12-23"}}
+    _feed(calm, "2026-12-25", **everything)
+    said = gap.format("hạn quyền mua và người nội bộ đăng ký bán của SSI")
+    assert f"<b>Vừa đổi</b>: {said}" in _next(calm, 25)                    # FPT thì đã nói rồi
+    _feed(calm, "2026-12-28", **everything)
+    assert not any("Chưa kiểm được" in x for x in _next(calm, 28))
+    assert sorted(_state(calm)["feed_failed"]) == ["FPT", "SSI", hf.RIGHTS]
+
+
+def test_an_unreadable_feed_file_is_told_in_plain_words(calm, capsys):
+    _meta(calm, "holdings_feed", "{hỏng")
+    assert ("<b>Vừa đổi</b>: Không đọc được dữ liệu hạn quyền mua và người nội bộ đăng ký bán, tối nay chưa kiểm."
+            in _night(calm)[1])
+    assert "holdings_feed.json" in capsys.readouterr().out
+    assert _state(calm)["feed_failed"] == [hf.RIGHTS, "SSI", "FPT"]
+
+
+def test_a_mark_with_the_old_yes_or_no_flag_is_read_as_nothing_told_yet(calm):
+    _feed(calm, "2026-12-24", unknown={hf.RIGHTS: "hết giờ"}, rights_ok="2026-12-23")
+    _meta(calm, "holdings_note", {"close": "2026-12-23", "checked": {"*": "2026-12-23"}, "feed_failed": True})
+    lines = _night(calm)[1]
+    assert any("Chưa kiểm được hạn quyền mua" in x for x in lines)
+    assert not any("Không đọc được kết quả tối trước" in x for x in lines)
+
+
+def test_a_gap_told_while_the_mark_was_locked_is_not_told_again(calm, monkeypatch):
+    bad = {"unknown": {hf.RIGHTS: "hết giờ"}, "rights_ok": "2026-12-23"}
+    _meta(calm, "holdings_note", {"close": "2026-12-23", "checked": {"*": "2026-12-23"}})
+    _feed(calm, "2026-12-24", **bad)
+    with monkeypatch.context() as m:
+        _locked_while_read(m, h._READ_TRIES)
+        assert any("Chưa kiểm được hạn quyền mua" in x for x in _night(calm)[1])
+    assert _state(calm)["feed_failed"] == [hf.RIGHTS]
+
+
+def test_a_rights_step_that_was_never_switched_on_is_not_mentioned(calm):
+    _feed(calm, "2026-12-01", rights=[MSB], probe_ok_at=None)
+    assert _night(calm)[1][1:] == [QUIET]
+
+
+def test_a_crash_in_the_rights_lines_does_not_hide_the_rest(calm, monkeypatch):
+    _prices(calm, "SSI", 25.0, 23.9)
+    monkeypatch.setattr(hf, "view", lambda *a: 1 / 0)
+    lines = _night(calm)[1]
+    assert "SSI đóng cửa 23.90" in lines[1]
+    assert "Chưa kiểm được hạn quyền mua và người nội bộ bán (code lỗi ZeroDivisionError)." in lines
+
+
+# ── Cổ phiếu ở giữa ──────────────────────────────────────────────────────────
+
+MIDDLE = "Cổ phiếu ở giữa −0.4%, 31% số mã HOSE thắng VN-Index."
+
+
+def _middle(wh, day="2026-12-24"):
+    _meta(wh, "median_breadth", {day: {"median_pct": -0.41, "beat_index_pct": 31.2, "vnindex_pct": -0.5, "n": 380}})
+
+
+def test_the_median_line_follows_the_header_only_for_this_session(calm):
+    _middle(calm)
+    assert _night(calm)[1][1:] == [MIDDLE, QUIET]
+    assert not any("Cổ phiếu ở giữa" in x for x in _next(calm, 25))
+
+
 # ── Tối đa 10 dòng ───────────────────────────────────────────────────────────
 
 def _busy(wh, monkeypatch):
@@ -1476,6 +2068,39 @@ def test_at_most_ten_lines_and_the_first_group_is_never_cut(tmp_path, monkeypatc
     for t in [*low, "MBS", "VCB", "HPG", "FPT"]:
         assert t in body
     assert "conflicted" not in body                                        # nhóm cuối bị cắt trước
+
+
+def _rows(n):
+    return lambda ctx: {"info": [f"dòng {i}" for i in range(n)]}
+
+
+@pytest.mark.parametrize("others,middle,left", [(7, True, 0), (8, False, 0), (9, False, 2)])
+def test_the_median_line_is_the_first_to_go(calm, monkeypatch, others, middle, left):
+    """Tiêu đề, câu yên ổn và `others` dòng thông tin: thiếu chỗ thì bỏ dòng này trước, không kể là còn dòng."""
+    _middle(calm)
+    monkeypatch.setattr(hn, "_SOURCES", (*hn._SOURCES, (_rows(others), "info", "x")))
+    lines = _night(calm)[1]
+    assert len(lines) == 10 and (MIDDLE in lines) is middle
+    assert [x for x in lines if x.startswith("Còn ")] == [f"Còn {left} dòng nữa ở trang Danh mục."] * bool(left)
+
+
+def test_a_decision_is_never_cut_even_past_ten_lines(tmp_path, monkeypatch):
+    """Nhóm đầu của gói 1 đã đầy; thêm bốn cảnh báo giá, một dòng chưa so được và hai hạn quyền mua."""
+    _busy(tmp_path, monkeypatch)
+    _middle(tmp_path)
+    targets = [("VCB", 61_000.0), ("HPG", 62_000.0), ("FPT", 63_000.0), ("SSI", 64_000.0)]
+    _alerts(tmp_path, *(_alert(t, "below", x) for t, x in targets), _alert("GMD", "below", 50.0))
+    for t in ("MSB", "PVC"):
+        _prices(tmp_path, t, 12.0, 12.0)
+    h.save_positions(tmp_path, [*h.load_positions(tmp_path), _lot("MSB"), _lot("PVC")])
+    _feed(tmp_path, "2026-12-24", rights=[MSB, {**PVC, "right_transfer_period_end": "28/12/2026"}])
+    lines = _night(tmp_path, now=_at("2026-12-25", 8))[1]
+    text = "\n".join(lines)
+    first = next(i for i, x in enumerate(lines) if x.startswith("VCB đóng cửa 60.00"))
+    assert "Lệnh cắt lỗ sắp hết hạn" in lines[first - 1]                   # mức cắt lỗ, rồi cảnh báo giá, rồi quyền
+    assert [x[:3] for x in lines[first:]] == ["VCB", "HPG", "FPT", "SSI", "Chư", "MSB", "PVC", "Còn"]
+    assert "Vừa đổi" not in text and MIDDLE not in text
+    assert [a["fired"] for a in _on_file(tmp_path)] == [True] * 4 + [False]
 
 
 def test_an_unreadable_mark_is_said_even_in_the_longest_note(tmp_path, monkeypatch):
@@ -1524,9 +2149,11 @@ def test_no_quantity_cost_or_money_leaves_the_machine(tmp_path, monkeypatch):
     h.save_limits(tmp_path, positions=pos, now=NOW, sizing={"nav_million": 5_678.0}, cash_million=432.0)
     h.save_sales(tmp_path, [h.make_sale(_lot("MWG", 9_876, 41_110.0), quantity=9_876, price=45_550.0,
                                         sell_date=S, reason="chốt lời", now=NOW)])
+    _alerts(tmp_path, _alert("SSI", "below", 61_000.0))
+    _feed(tmp_path, "2026-12-24", rights=[{**MSB, "symbol": "SSI"}], insiders=[SELL])
     monkeypatch.setattr(hn, "MAX_LINES", 99)
     text = "\n".join(_night(tmp_path)[1])
-    assert "MWG" in text
+    assert "MWG" in text and "mức báo 61.00" in text and "SSI: quyền mua 100:25" in text and "Trần C" in text
     for secret in ("12,347", "12347", "31.77", "31,770", "5,678", "5678", "432", "9,876", "9876", "41.11",
                    "45.55", "triệu", "tỷ đồng", "chốt lời"):
         assert secret not in text, secret
@@ -1623,7 +2250,8 @@ def test_unreadable_plans_keep_the_header_and_lead_with_the_problem(calm):
 
 
 @pytest.mark.parametrize("bad", ["{hỏng", "[]", '{"checks": 3}', '{"stops": []}',
-                                 '{"qty": 3}', '{"grown": []}', '{"close": 5}'])
+                                 '{"qty": 3}', '{"grown": []}', '{"close": 5}', '{"alerts_checked": []}',
+                                 '{"told": 3}'])
 def test_corrupt_marker_is_kept_aside_and_the_note_still_goes(calm, bad):
     p = _meta(calm, "holdings_note", bad)
     status, lines = _night(calm)
@@ -1640,6 +2268,7 @@ def test_a_marker_written_before_the_new_keys_still_loads(calm):
     status, lines = _night(calm)
     assert status == "sent" and lines[1:] == [QUIET]
     st = _state(calm)
+    assert (st["alerts_checked"], st["told"], st["feed_failed"]) == ({}, {}, [])
     assert st["stops"] == {"SSI": [24_500.0, "2026-12-02", 24_500.0], "FPT": [80_000.0, "2026-12-02", 80_000.0]}
     assert st["qty"] == {"SSI": 1000, "FPT": 100} and st["grown"] == {}
 
