@@ -243,7 +243,7 @@ def scan_ticker(
         gap = row.get("gap_days")
         ts_norm = row["time"].normalize()
         ts = str(row["time"].date())
-        exchange = exchange_on(listed, row["time"].date())      # HNX → HOSE từ 28/12/2026
+        exchange = exchange_on(ticker, listed, row["time"].date())      # HNX → HOSE từ 28/12/2026
         band = BAND_PCT.get(exchange, BAND_PCT["_UNKNOWN"]) + BAND_TOLERANCE_PCT
 
         on_cash_ex = ts_norm in cash_ex

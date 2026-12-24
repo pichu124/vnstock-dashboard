@@ -7020,7 +7020,9 @@ VN-Index luôn). HNX-Index, HNX30 dừng tính. Trái phiếu/đường cong l�
   phiếu nên không đổi nữa, còn nhãn sàn trong kho chỉ cập nhật bằng tay. `load_exchange_map(on=ngày)` trả sàn THEO NGÀY.
 - Hai phiên nghỉ ≠ thiếu dữ liệu: runner ghi `gtgd_halted_hnx` (số mã), loại CẢ 299 mã khỏi baseline `excl_missing` để
   % so cùng tập mã; mã HOSE thiếu bar thật vẫn vào `gtgd_missing_heavy`. **Đừng rebase mã HNX vì hai phiên này.**
-- Từ 28/12 GTGD tăng một phần vì THÊM MÃ: prompt brief dặn tới 08/01 (`_gtgd_missing_note`).
+- Từ 28/12 GTGD tăng một phần vì THÊM MÃ: prompt cả hai brief dặn tới 29/01, khi TB20 hết phiên cũ (`_hnx_basket_note`).
+- Thống kê phiên thôi đòi HNX từ 24/12 chứ không phải 28/12 (`_indices_on`): ô 0/0 của hai ngày nghỉ làm backfill và
+  reconcile ghi lại file mỗi lượt suốt 60–90 ngày (review độc lập bắt được).
 - `scan_ticker` đổi biên độ theo ngày từng nến (`exchange_on`). Chỉ số đã dừng lọc bằng `live_indices` ở chỗ VẼ và chỗ
   ĐĂNG KÝ; các tập "mã nào là chỉ số" (`INDEX_SYMBOLS`, rollup, auth) giữ nguyên, không thì HNXINDEX thành cổ phiếu.
 - Test phải truyền ngày: 4 test đọc nhãn "HNX" theo đồng hồ thật sẽ tự đỏ từ 28/12 (bắt được bằng cách chạy cả bộ với

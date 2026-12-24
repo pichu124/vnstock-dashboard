@@ -69,9 +69,12 @@ def hnx_halted(day: date) -> bool:
     return HNX_HALT_FROM <= day < HNX_MOVE_DATE
 
 
-def exchange_on(exchange: str, day: date) -> str:
-    """Sàn vào ngày `day` của mã mang nhãn `exchange` trước đợt chuyển."""
-    return "HOSE" if exchange == "HNX" and day >= HNX_MOVE_DATE else exchange
+def exchange_on(ticker: str, label: str, day: date) -> str:
+    """Sàn của `ticker` vào ngày `day` khi kho ghi nhãn `label` (trước hay sau đợt chuyển đều được).
+    "" = không rõ: nhãn HNX cũ của mã không nằm trong đợt chuyển (vd đã xuống UPCoM)."""
+    if ticker in HNX_MOVED and label in ("HNX", "HOSE"):
+        return "HOSE" if day >= HNX_MOVE_DATE else "HNX"
+    return "" if label == "HNX" and day >= HNX_MOVE_DATE else label
 
 
 def live_indices(names, on: "date | None" = None) -> list:
@@ -103,8 +106,8 @@ def load_exchange_map(warehouse: Path = DEFAULT_WAREHOUSE,
                       on: "date | None" = None) -> dict[str, str]:
     """{mã: sàn} vào ngày `on` (mặc định hôm nay), dù nhãn trong kho ghi trước hay sau 28/12/2026."""
     day = on or date.today()
-    return {t: exchange_on("HNX" if ex == "HOSE" and t in HNX_MOVED else ex, day)
-            for t, ex in _labels(warehouse).items()}
+    return {t: ex for t, label in _labels(warehouse).items()
+            if (ex := exchange_on(t, label, day))}
 
 
 def _labels(warehouse: Path) -> dict[str, str]:

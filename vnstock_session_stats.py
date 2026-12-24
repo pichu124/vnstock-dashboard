@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from vnstock_exchange_map import live_indices
+from vnstock_exchange_map import HNX_MOVE_DATE, hnx_halted, live_indices
 
 _log = logging.getLogger(__name__)
 
@@ -251,6 +251,12 @@ def _compute_window_stats_estimate(
 
 # ─── Public API ───────────────────────────────────────────────────────────
 
+def _indices_on(day: date) -> list:
+    """Chỉ số CÓ giao dịch ngày `day`. HNX nghỉ từ 24/12/2026: còn đòi HNX cho 24–25/12 thì ô 0/0
+    không bao giờ "đủ" ⇒ mỗi lượt tải lại và ghi file (Dropbox) suốt 60–90 ngày."""
+    return live_indices(SESSION_INDICES, HNX_MOVE_DATE if hnx_halted(day) else day)
+
+
 def compute_session_stats(target_date: date | None = None) -> dict:
     """Compute session stats for target_date (default: today).
 
@@ -260,7 +266,7 @@ def compute_session_stats(target_date: date | None = None) -> dict:
     reconcile_with_price_history() once the price_history batch posts.
     """
     target = target_date or date.today()
-    indices = live_indices(SESSION_INDICES, target)
+    indices = _indices_on(target)
     result: dict = {}
 
     # Get calibration from recent price_history
@@ -328,7 +334,7 @@ def backfill_session_stats(*, days: int = 60) -> int:
     filled = 0
     for d in sorted(all_dates, reverse=True):
         d_str = d.isoformat()
-        indices = live_indices(SESSION_INDICES, d)
+        indices = _indices_on(d)
         existing = all_data.get(d_str, {})
         existing_full = existing.get("9h-15h", {})
 
@@ -471,8 +477,7 @@ def reconcile_with_price_history() -> int:
         except Exception:
             continue
         # Already exact? Skip.
-        if all(full.get(idx, {}).get("status") == "exact"
-               for idx in live_indices(SESSION_INDICES, d)):
+        if all(full.get(idx, {}).get("status") == "exact" for idx in _indices_on(d)):
             continue
         new_full = dict(full)
         any_upgrade = False

@@ -2417,6 +2417,15 @@ def _full_wss_baselines(hist: dict, data_date: str) -> "dict | None":
 _GTGD_COVERAGE_MIN_RATIO = 0.7   # ngày có count < 70% median(count) = thiếu coverage
 
 
+def _hnx_basket_note(ctx: dict) -> str:
+    """Lời dặn khi TB20 còn chứa phiên trước 28/12/2026 (GTGD VN-Index khi đó chưa có mã HNX)."""
+    if not "2026-12-28" <= str(ctx.get("date") or "") <= "2027-01-29":
+        return ""
+    return ("\nTừ 28/12 VN-Index gồm thêm ~300 mã từ HNX. GTGD VN-Index các phiên trước đó KHÔNG có "
+            "các mã này (GTGD ước tính từ EOD chỉ thiếu ở 24–25/12) → số hôm nay cao hơn phiên "
+            "trước/TB có phần do THÊM MÃ, ĐỪNG đọc cả phần tăng là dòng tiền vào.")
+
+
 def _gtgd_missing_note(ctx: dict) -> str:
     """#18: mã lớn thiếu bar phiên này (cách ly cơ sở/sync lỗi) → prompt nói
     rõ số GTGD là ước tính THẤP và % baseline đã loại các mã đó khỏi cả hai vế
@@ -2427,10 +2436,8 @@ def _gtgd_missing_note(ctx: dict) -> str:
         hnx = (f"\nCổ phiếu HNX nghỉ giao dịch 24–25/12 để chuyển sang HOSE: {n} mã không có giá "
                "phiên này là ĐÚNG, KHÔNG phải thiếu dữ liệu; % so baseline bên dưới đã tính trên "
                "cùng tập mã. TUYỆT ĐỐI KHÔNG suy 'thanh khoản cạn' từ việc này.")
-    elif "2026-12-28" <= str(ctx.get("date") or "") <= "2027-01-08":
-        hnx = ("\nTừ 28/12 GTGD gồm cả ~300 mã từ HNX chuyển sang HOSE, còn hai phiên 24–25/12 "
-               "không có các mã này → GTGD cao hơn phiên trước/TB có phần do THÊM MÃ, ĐỪNG đọc cả "
-               "phần tăng là dòng tiền vào.")
+    else:
+        hnx = _hnx_basket_note(ctx)
     mh = ctx.get("gtgd_missing_heavy") or []
     if not mh:
         return hnx
@@ -2784,7 +2791,10 @@ def collect_context(brief_type: str = "morning", auto_refresh: bool = False) -> 
                     _missing_heavy = data.get("gtgd_missing_heavy") or []
                     _halted_hnx = int(data.get("gtgd_halted_hnx") or 0)
                     _use_excl = (bool(_missing_heavy or _halted_hnx)
-                                 and data.get("data_date") == _data_date_str)
+                                 if data.get("data_date") == _data_date_str else
+                                 # VNINDEX trễ một phiên: 24 và 25/12 nghỉ cùng các mã HNX đó
+                                 bool(_halted_hnx) and not _missing_heavy
+                                 and _data_date_str >= "2026-12-24")
                     if _use_excl:
                         ctx["gtgd_halted_hnx"] = _halted_hnx
                         ctx["gtgd_missing_heavy"] = _missing_heavy
@@ -3989,6 +3999,8 @@ def build_prompt(ctx: dict, brief_type: str = "morning",
                     cmp_parts.append(f"TB sáng ~20 phiên {mg['avg20']:,.1f} tỷ")
                 if cmp_parts:
                     line += "\nSo sánh ĐỒNG DẠNG (sáng-với-sáng): " + " | ".join(cmp_parts)
+                    if _is_morning_brief:          # brief chiều nhận lời dặn ở số cả ngày
+                        line += _hnx_basket_note(ctx)
             # Full-day GTGD (only when session CLOSED, and NEVER for the morning
             # brief — its template compares sáng-với-sáng only). SỐ và % đi
             # CÙNG MỘT KHUNG qua _gtgd_close_frame (WSS-với-WSS khi có capture

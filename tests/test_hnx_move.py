@@ -30,6 +30,14 @@ def test_exchange_depends_on_the_day_not_on_when_the_label_was_saved(tmp_path, s
     assert em.load_exchange_map(tmp_path, on=D28) == {"SHS": "HOSE", "HPG": "HOSE", "OIL": "UPCOM"}
 
 
+def test_stale_hnx_label_of_a_name_that_never_moved_becomes_unknown(tmp_path):
+    """Mã đã xuống UPCoM mà kho còn nhãn HNX: từ 28/12 không được soi như HOSE ±7%."""
+    (tmp_path / "_meta").mkdir()
+    (tmp_path / "_meta" / "exchange_map.json").write_text(json.dumps({"ZZZ": "HNX"}))
+    assert em.load_exchange_map(tmp_path, on=D25) == {"ZZZ": "HNX"}
+    assert em.load_exchange_map(tmp_path, on=D28) == {}
+
+
 def test_live_indices_and_notice_follow_the_calendar():
     names = ["VNINDEX", "VN30", "HNXINDEX", "HNX30", "HNX", "UPCOM"]
     assert em.live_indices(names, D25) == names
@@ -104,19 +112,33 @@ def test_brief_note_explains_the_halt_then_the_wider_basket():
     assert enforce_gtgd_missing_note(text, halted) == text
     both = _gtgd_missing_note({**halted, "gtgd_missing_heavy": [{"ticker": "FPT", "avg_gtgd": 800.0}]})
     assert "THIẾU bar phiên này của 1 mã lớn" in both and "285 mã" in both
-    assert "THÊM MÃ" in _gtgd_missing_note({"date": "2026-12-28"})
-    assert _gtgd_missing_note({"date": "2026-12-23"}) == ""
-    assert _gtgd_missing_note({"date": "2027-01-11"}) == ""
+    # TB20 còn chứa phiên trước 28/12 tới cuối tháng 1
+    for d, warned in (("2026-12-23", False), ("2026-12-28", True), ("2027-01-22", True),
+                      ("2027-02-01", False)):
+        assert ("THÊM MÃ" in _gtgd_missing_note({"date": d})) is warned, d
 
 
-def test_collect_context_uses_like_for_like_baseline_on_halt_days(tmp_path, monkeypatch):
+@pytest.mark.parametrize("morning,where", [(True, "sáng-với-sáng"), (False, "CẢ-NGÀY")])
+def test_wider_basket_warning_reaches_both_briefs_once(morning, where):
+    from vnstock_brief import build_prompt
+    ctx = {"date": "2026-12-28", "time": "11:30" if morning else "15:30",
+           "session_timing": {"signal": "sig", "detail": "det"},
+           "session_stats": {"9h-11h30": {"VNINDEX": {"gtgd": 9_000.0}}},
+           "morning_gtgd": {"prev": 8_000.0, "avg5": 8_100.0},
+           "full_day_gtgd": 20_000.0, "full_day_gtgd_cmp": {"prev": 18_000.0, "avg5": 18_500.0}}
+    prompt = build_prompt(ctx, "morning" if morning else "afternoon")
+    assert prompt.count("có phần do THÊM MÃ") == 1 and where in prompt
+
+
+@pytest.mark.parametrize("data_date", ["2026-12-24", "2026-12-25"])      # 25: VNINDEX trễ 1 phiên
+def test_collect_context_uses_like_for_like_baseline_on_halt_days(tmp_path, monkeypatch, data_date):
     """Chỉ có mã nghỉ (không mã lớn nào thiếu) thì % vẫn phải lấy `excl_missing`."""
     import vnstock_brief as vb
     byd = {f"2026-12-{d:02d}": {"total": 20_000.0, "count": 1500, "excl_missing": 18_000.0}
            for d in (17, 18, 21, 22, 23)}
     data = {"gtgd_by_date": byd | {"2026-12-24": {"total": 18_900.0, "count": 1300,
                                                   "excl_missing": 18_900.0}},
-            "gtgd_date": "2026-12-24", "data_date": "2026-12-24", "total_gtgd_day": 18_900.0,
+            "gtgd_date": data_date, "data_date": data_date, "total_gtgd_day": 18_900.0,
             "gtgd_ticker_count": 1300, "gtgd_missing_heavy": [], "gtgd_halted_hnx": 285,
             "sectors": [], "tickers": [], "breadth": {}}
     meta = tmp_path / "data_warehouse" / "_meta"
@@ -145,7 +167,7 @@ def test_doctor_badge_stays_ok_on_halt_days(tmp_path, monkeypatch):
 
 # ── thống kê phiên: ngày cũ còn HNX, ngày mới không đòi HNX nữa ─────────────
 
-@pytest.mark.parametrize("day,has_hnx", [(D23, True), (D28, False)])
+@pytest.mark.parametrize("day,has_hnx", [(D23, True), (D24, False), (D28, False)])
 def test_session_stats_ask_for_hnx_only_while_it_existed(monkeypatch, day, has_hnx):
     import vnstock_session_stats as ss
     asked = []
@@ -155,6 +177,34 @@ def test_session_stats_ask_for_hnx_only_while_it_existed(monkeypatch, day, has_h
     out = ss.compute_session_stats(day)
     assert ("HNX" in asked) is has_hnx
     assert all(("HNX" in w) is has_hnx for w in out.values())
+
+
+def test_halt_days_do_not_make_backfill_and_reconcile_rewrite_forever(monkeypatch):
+    """Nguồn không có dòng HNX cho 24–25/12: lượt hai phải thấy "đủ rồi", không tải/ghi lại."""
+    import vnstock_session_stats as ss
+    store, writes = {}, []
+
+    def hist(idx):
+        days = [D23] if idx == "HNX" else [D23, D24, D25]
+        return pd.DataFrame({"trading_date": days, "total_value": 1e13, "total_volume": 1e9,
+                             "matched_value": 9e12, "matched_volume": 9e8, "deal_value": 1e12})
+
+    def intraday(idx, day, **_k):
+        if idx == "HNX" and day > D23:
+            return pd.DataFrame()
+        return pd.DataFrame({"time": pd.to_datetime([f"{day} 09:15", f"{day} 10:30", f"{day} 13:30"]),
+                             "volume": [1e8] * 3})
+
+    monkeypatch.setattr(ss, "_fetch_price_history", hist)
+    monkeypatch.setattr(ss, "_fetch_intraday_volume", intraday)
+    monkeypatch.setattr(ss, "load_session_stats_history", lambda: json.loads(json.dumps(store)))
+    monkeypatch.setattr(ss, "_write_history",
+                        lambda d, **_k: (writes.append(1), store.clear(), store.update(d)))
+    assert ss.backfill_session_stats(days=9_999) == 3
+    assert ss.backfill_session_stats(days=9_999) == 0
+    assert ss.reconcile_with_price_history() == 0
+    assert len(writes) == 1
+    assert "HNX" in store["2026-12-23"]["9h-15h"] and "HNX" not in store["2026-12-24"]["9h-15h"]
 
 
 def test_reconcile_considers_a_day_complete_without_hnx_after_the_move(monkeypatch):

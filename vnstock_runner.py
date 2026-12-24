@@ -746,7 +746,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
     # the brief instead looks up gtgd_by_date for ITS effective trading date.
     gtgd_by_date: dict = {}
     _missing: list = []
-    _halted: list = []
+    _halted: set = set()
     _missing_est = 0.0
     if _gtgd_day_rows:
         _acc: dict = {}
@@ -760,9 +760,9 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         # Mã HNX nghỉ 24–25/12/2026 để chuyển sàn: không phải thiếu dữ liệu, nhưng vẫn loại
         # khỏi baseline (mọi mã, không riêng mã lớn) để % so trên cùng tập mã.
         if _latest_d is not None and hnx_halted(_latest_d):
-            _halted = sorted(HNX_MOVED & _gtgd_by_ticker.keys())
+            _halted = HNX_MOVED & _gtgd_by_ticker.keys()
         _missing = heavy_missing({t: v for t, v in _gtgd_by_ticker.items()
-                                  if t not in set(_halted)}, _latest_d)
+                                  if t not in _halted}, _latest_d)
         _missing_est = round(float(sum(m["avg_gtgd"] for m in _missing)), 1)
         _out = _missing + [{"ticker": t} for t in _halted]
         _excl = (excl_missing_totals({k: _acc[k][0] for k in _lastn},
