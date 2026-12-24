@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 24/12/2026 — **mục đầu "📒 24/12": danh mục gói 1 + 2, chờ merge; mục "🔁 24/12": HNX sang HOSE, lấy `main` mới (🖥️ H1).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 24/12/2026 — **mục đầu "📒 24/12": danh mục gói 1 + 2 đã vào `main`, còn 🖥️ D0–D3; mục "🔁 24/12": HNX sang HOSE, lấy `main` mới (🖥️ H1).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -26,7 +26,7 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 
 # 🔴 CÒN PHẢI LÀM
 
-## 📒 24/12: danh mục gói 1 + gói 2 (trên nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+## 📒 24/12: danh mục gói 1 + gói 2 (ĐÃ VÀO `main`, còn lấy về 🖥️)
 
 Mỗi tối sau brief có thêm một tin Telegram **Danh mục** tối đa 10 dòng: mã thủng mức cắt lỗ, cảnh báo giá đã chạm, lệnh cần kiểm
 lại, vượt ngưỡng tập trung, hạn quyền mua, người nội bộ đăng ký bán, cờ của Sở, ngày quyền sắp tới. Trang Danh mục có kế hoạch
@@ -35,10 +35,11 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần) | 🖥️ DESKTOP | sau khi merge | `python run.py exchange-status --probe` |
-| D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần) | 🖥️ DESKTOP | sau khi merge | `python run.py holdings-feed --probe` |
+| D0 | Lấy `main` mới + chạy test (gồm luôn H1 dưới) | 🖥️ DESKTOP | trước 18:00 ngày làm việc kế | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
+| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần) | 🖥️ DESKTOP | sau D0 | `python run.py exchange-status --probe` |
+| D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần) | 🖥️ DESKTOP | sau D0 | `python run.py holdings-feed --probe` |
 | D3 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | sau D1, D2 | `python run.py holdings-note --dry-run` |
-| D4 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau khi merge | — |
+| D4 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau D0 | — |
 
 ## 🔁 24/12: HNX sang HOSE (ĐÃ VÀO `main`, còn lấy về từng máy)
 
