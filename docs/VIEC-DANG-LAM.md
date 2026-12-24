@@ -26,14 +26,26 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 
 # 🔴 CÒN PHẢI LÀM
 
-## 🔁 24/12: HNX sang HOSE (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+## 📒 24/12: danh mục gói 1 (trên nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
 
-Cổ phiếu HNX nghỉ 24–25/12, giao dịch lại trên HOSE từ 28/12 (±7%). Không merge thì brief tối 24 và 25/12 sẽ báo nhầm
+Mỗi tối sau brief có thêm một tin Telegram **Danh mục** tối đa 10 dòng: mã thủng mức cắt lỗ, lệnh cần kiểm lại, vượt ngưỡng
+tập trung, cờ của Sở, ngày quyền sắp tới. Trang Danh mục có thêm kế hoạch thoát cho từng mã, số cp tối đa khi thêm lô, ngưỡng
+tập trung và nút Bán. Chi tiết: `docs/CLAUDE-NOTES.md` U91. Tắt: `VNSTOCK_HOLDINGS_NOTE=0`.
+
+| # | Việc | Máy | Khi nào | Lệnh |
+|---|---|---|---|---|
+| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần) | 🖥️ DESKTOP | sau khi merge | `python run.py exchange-status --probe` |
+| D2 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | sau D1 | `python run.py holdings-note --dry-run` |
+| D3 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau khi merge | — |
+
+## 🔁 24/12: HNX sang HOSE (ĐÃ VÀO `main`, còn lấy về từng máy)
+
+Cổ phiếu HNX nghỉ 24–25/12, giao dịch lại trên HOSE từ 28/12 (±7%). Máy nào chưa lấy bản mới thì brief tối 24 và 25/12 sẽ báo nhầm
 "thiếu N mã lớn" và doctor khuyên rebase. **Đừng rebase mã HNX vì hai phiên này.** Chi tiết: `docs/CLAUDE-NOTES.md` U90.
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| H1 | Merge + test nhanh | 🖥️ DESKTOP | TRƯỚC 18:00 24/12 | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` |
+| H1 | Lấy `main` mới + chạy test | 🖥️ DESKTOP | TRƯỚC 18:00 24/12 | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
 | H2 | Hỏi công ty chứng khoán: lệnh điều kiện/cắt lỗ của mã HNX có bị huỷ không | ○ | trước 28/12 | — |
 
 ## 🔍 23/12: rà toàn app, sửa lỗi (🖥️ ĐÃ MERGE + test xanh 23/12, còn 💻 R2)

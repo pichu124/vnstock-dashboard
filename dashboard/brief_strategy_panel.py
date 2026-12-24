@@ -445,50 +445,10 @@ def render_strategy_panel() -> None:
                     hide_index=True,
                 )
 
-                with st.expander("⚖️ Cấu hình khối lượng gợi ý (risk cố định)",
-                                 expanded=False):
-                    try:
-                        from vnstock_strategy import (
-                            load_sizing_config as _lsc2,
-                            save_sizing_config as _ssc,
-                        )
-                        _sc = _lsc2()
-                        st.caption(
-                            "KL gợi ý = (NAV × %rủi ro) / (entry − SL + phí), "
-                            "tròn xuống lô 100, cap % NAV mỗi lệnh + cap "
-                            "thanh khoản (% KLGD TB 20 phiên — '(cap TK)'). "
-                            "SL trailing = đỉnh close từ ngày mở × 95%, chỉ "
-                            "gợi ý — hệ vẫn chấm theo SL gốc. "
-                            "Chỉ hiển thị — không tự đặt lệnh. Để NAV = 0 để tắt."
-                        )
-                        _sz1, _sz2, _sz3, _sz4 = st.columns(4)
-                        _nav_in = _sz1.number_input(
-                            "NAV (triệu đồng)", min_value=0.0, step=50.0,
-                            value=float(_sc.get("nav_million") or 0.0),
-                            key="_sizing_nav")
-                        _risk_in = _sz2.number_input(
-                            "Rủi ro mỗi lệnh (% NAV)", min_value=0.1,
-                            max_value=10.0, step=0.5,
-                            value=float(_sc.get("risk_pct") or 1.0),
-                            key="_sizing_risk")
-                        _cap_in = _sz3.number_input(
-                            "Tối đa 1 lệnh (% NAV)", min_value=1.0,
-                            max_value=100.0, step=5.0,
-                            value=float(_sc.get("max_position_pct") or 25.0),
-                            key="_sizing_cap")
-                        _adv_in = _sz4.number_input(
-                            "Cap thanh khoản (% ADV20)", min_value=1.0,
-                            max_value=100.0, step=5.0,
-                            value=float(_sc.get("max_adv_pct") or 10.0),
-                            key="_sizing_adv")
-                        if st.button("💾 Lưu cấu hình sizing",
-                                     key="_sizing_save"):
-                            _ssc(nav_million=_nav_in, risk_pct=_risk_in,
-                                 max_position_pct=_cap_in,
-                                 max_adv_pct=_adv_in)
-                            st.success("Đã lưu — bảng KL gợi ý cập nhật ở lần rerun tới.")
-                    except Exception as _e:
-                        st.caption(f"⚠ sizing config lỗi: {type(_e).__name__}: {_e}")
+                st.caption(
+                    "KL gợi ý = vốn × % rủi ro ÷ (giá vào − cắt lỗ + phí), chặn theo ngưỡng mã lớn nhất "
+                    "(cap) và thanh khoản (cap TK); SL trailing chỉ là gợi ý, hệ vẫn chấm theo SL gốc. "
+                    "Sửa vốn, mức rủi ro và các ngưỡng ở trang Danh mục, mục Vốn, tiền mặt và ngưỡng.")
 
                 # Reconcile button — close expired recs by walking
                 # forward from price history. Same logic as the daily

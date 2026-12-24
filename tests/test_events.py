@@ -105,6 +105,62 @@ def test_extract_upcoming_vci_schema():
     assert div["ex_date"] == "2026-06-15"             # uses exright_date
 
 
+def _row(title, category="ISSUE", **dates):
+    return {"event_title_vi": title, "category": category, "exright_date": None, "start_date": None,
+            "display_date1": None, "record_date": None, **dates}
+
+
+@pytest.mark.parametrize("title", [
+    "Phát hành cổ phiếu - Cổ phiếu thưởng tỉ lệ 50.0%", "Trả cổ tức bằng tiền mặt - Cả năm 2025 - 700 VND",
+    "Phát hành cổ phiếu cho người lao động", "Thực hiện quyền mua cổ phiếu, tỷ lệ 5:1"])
+def test_announcement_date_is_not_an_exright_date(title):
+    """Ngày công bố thưởng 50% mà bị ghi thành ngày không hưởng quyền thì mức cắt lỗ bị chia 1.5
+    trong khi giá chưa hề điều chỉnh: thủng mức mà không ai báo."""
+    df = pd.DataFrame([_row(title, display_date1="2026-12-23"), _row(title, start_date="2026-12-24")])
+    assert ev._extract_upcoming(df, "GMD", date(2026, 12, 22)) == []
+    # Có ngày chốt danh sách thì quyền là thật: ngày không hưởng quyền là phiên liền trước
+    df = pd.DataFrame([_row(title, display_date1="2026-12-23", record_date="2026-12-30")])
+    assert [e["ex_date"] for e in ev._extract_upcoming(df, "GMD", date(2026, 12, 22))] == ["2026-12-29"]
+
+
+@pytest.mark.parametrize("ticker,record,ex", [
+    ("GMD", "2026-12-24", "2026-12-23"),
+    ("GMD", "2026-12-28", "2026-12-25"),        # thứ Hai ⇒ thứ Sáu tuần trước
+    ("GMD", "2027-01-04", "2026-12-31"),        # qua cuối tuần và Tết dương lịch
+    ("SHS", "2026-12-28", "2026-12-23"),        # mã HNX nghỉ 24–25/12 để chuyển sàn
+])
+def test_record_date_alone_gives_the_session_before_it(ticker, record, ex):
+    """Lấy thẳng ngày chốt danh sách thì mức cắt gõ đúng ngày không hưởng quyền (đã theo giá mới) bị chia
+    thêm lần nữa vào hôm sau."""
+    df = pd.DataFrame([_row("Cổ phiếu thưởng tỉ lệ 50.0%", record_date=record)])
+    assert [e["ex_date"] for e in ev._extract_upcoming(df, ticker, date(2026, 12, 22))] == [ex]
+    assert ev._extract_upcoming(df, ticker, date.fromisoformat(ex) + ev.timedelta(days=1)) == []   # đã qua
+
+
+def test_exright_date_wins_over_the_record_date_and_a_vote_keeps_its_record_date():
+    df = pd.DataFrame([
+        _row("Cổ phiếu thưởng tỉ lệ 50.0%", exright_date="2026-12-24", record_date="2026-12-30"),
+        _row("Lấy ý kiến cổ đông bằng văn bản", "OTHER", record_date="2026-12-30")])
+    assert [e["ex_date"] for e in ev._extract_upcoming(df, "GMD", date(2026, 12, 22))] == [
+        "2026-12-24", "2026-12-30"]
+
+
+def test_listing_and_suspension_keep_the_start_date():
+    """Không phải quyền nên ngày bắt đầu là ngày thật của sự kiện: lịch của brief vẫn phải kê."""
+    titles = ["Niêm yết thêm 10,000,000 cổ phiếu", "Chuyển sàn giao dịch từ HNX sang HOSE",
+              "Tạm ngừng giao dịch", "Hủy niêm yết", "ĐHCĐ bất thường 2026"]
+    df = pd.DataFrame([_row(t, "OTHER", start_date="2026-12-28", display_date1="2026-12-20") for t in titles])
+    got = ev._extract_upcoming(df, "MBS", date(2026, 12, 22))
+    assert [(e["title"], e["ex_date"]) for e in got] == [(t, "2026-12-28") for t in titles]
+
+
+def test_meetings_keep_the_start_date():
+    df = pd.DataFrame([_row("Tổ chức ĐHĐCĐ bất thường 2026", "SHAREHOLDER_MEETING", start_date="2026-12-24"),
+                       _row("Lấy ý kiến cổ đông bằng văn bản", "OTHER", display_date1="2026-12-25")])
+    assert [e["ex_date"] for e in ev._extract_upcoming(df, "PNJ", date(2026, 12, 22))] == [
+        "2026-12-24", "2026-12-25"]
+
+
 def test_upcoming_events_block_renders():
     block = _upcoming_events_block([
         {"ticker": "VIC", "ex_date": "2026-06-12",
@@ -397,6 +453,108 @@ def test_maybe_refresh_events_skips_while_in_backoff(tmp_path, monkeypatch, caps
     ev._write_backoff(3)
     assert vb._maybe_refresh_events() == 0
     assert "bỏ qua auto-refresh sự kiện" in capsys.readouterr().out
+
+
+# ─── Mã mới mua trong ngày: file lịch đã mang ngày hôm nay vẫn phải hỏi mã đó ───
+
+@pytest.fixture
+def held(tmp_path, monkeypatch):
+    """Kho tạm có file lịch vừa ghi hôm nay; `held.tickers` = mã đang giữ, `held.calls` = mã đã hỏi
+    nguồn, `held.down` = mã nguồn đang lỗi."""
+    import types
+    import vnstock_brief as vb
+    box = types.SimpleNamespace(tickers=["GMD"], calls=[], down=set(), run=vb._maybe_refresh_events,
+                                path=tmp_path / "upcoming_events.parquet")
+    monkeypatch.delenv("VNSTOCK_BRIEF_AUTO_EVENTS", raising=False)
+    monkeypatch.setattr(ev, "UPCOMING_EVENTS_PATH", box.path)
+    monkeypatch.setattr(ev, "_META", tmp_path)
+    monkeypatch.setattr(vb, "_exposure_tickers", lambda: box.tickers)
+    pd.DataFrame([{"ticker": "ACB", "ex_date": "2099-01-05", "title": "cũ",
+                   "category": "DIVIDEND"}]).to_parquet(box.path, index=False)
+
+    def fetch(t):
+        box.calls.append(t)
+        return None if t in box.down else pd.DataFrame([_row(
+            "Phát hành cổ phiếu - Cổ phiếu thưởng tỉ lệ 50.0%", exright_date="2099-12-24")])
+    monkeypatch.setattr(ev, "_fetch_vci_events", fetch)
+    return box
+
+
+def test_newly_held_ticker_is_asked_even_when_the_file_is_from_today(held):
+    held.run()
+    assert held.calls == ["GMD"]                          # chỉ mã còn thiếu, không cả rổ
+    assert set(pd.read_parquet(held.path)["ticker"]) == {"ACB", "GMD"}     # mã khác còn nguyên
+    held.run()
+    assert held.calls == ["GMD"]                          # đã hỏi được thì thôi
+    held.tickers = ["GMD", "HPG"]
+    held.run()
+    assert held.calls == ["GMD", "HPG"]
+
+
+def test_failed_ticker_is_not_counted_as_asked(held):
+    held.tickers, held.down = ["GMD", "HPG"], {"GMD"}
+    held.run()
+    assert held.calls == ["GMD", "HPG"] and ev.asked_today() == {"HPG"}
+    held.run()                                            # hỏi lại đúng mã lỗi
+    assert held.calls == ["GMD", "HPG", "GMD"]
+    held.down = set()
+    held.run()
+    assert ev.asked_today() == {"GMD", "HPG"}
+
+
+def test_one_unanswerable_ticker_does_not_block_a_ticker_bought_later(held):
+    """Mã đã huỷ niêm yết hỏi bao nhiêu lần cũng lỗi: đó không phải nguồn ngã, không được khoá 90 phút."""
+    held.tickers, held.down = ["XYZ"], {"XYZ"}
+    before = held.path.read_bytes()
+    held.run()
+    assert held.calls == ["XYZ"] and ev.in_backoff() is None
+    assert held.path.read_bytes() == before               # chưa lấy được gì thì không ghi đè
+    held.tickers = ["GMD", "XYZ"]
+    held.run()
+    assert "GMD" in ev.asked_today() and "GMD" in set(pd.read_parquet(held.path)["ticker"])
+
+
+@pytest.mark.parametrize("slow,tickers,asked", [
+    (0, ["AAA", "BBB", "CCC", "DDD"], ["AAA", "BBB", "CCC"]),      # ba mã liền đều lỗi
+    (190, ["AAA", "DDD"], ["AAA"])])                               # một mã ngốn hết ngân sách thời gian
+def test_a_source_outage_still_pauses_the_next_runs(held, monkeypatch, slow, tickers, asked):
+    clock = iter(range(0, 10_000, slow or 1))
+    monkeypatch.setattr(ev.time, "monotonic", lambda: next(clock))
+    monkeypatch.delenv("VNSTOCK_EVENTS_BACKOFF_MIN", raising=False)
+    held.tickers, held.down = tickers, set(tickers)
+    held.run()
+    assert held.calls == asked and ev.in_backoff()
+    held.run()
+    assert held.calls == asked                            # trong lúc nghỉ không đốt thêm timeout nào
+
+
+def test_asked_list_belongs_to_one_day_and_survives_a_broken_file(held, tmp_path):
+    held.run()
+    p = tmp_path / "upcoming_events.asked.json"
+    assert ev.asked_today(date(2099, 1, 1)) == set()
+    p.write_text("{hỏng", encoding="utf-8")
+    assert ev.asked_today() == set()
+    held.run()
+    assert held.calls == ["GMD", "GMD"] and ev.asked_today() == {"GMD"}
+
+
+def test_switch_off_still_wins(held, monkeypatch):
+    monkeypatch.setenv("VNSTOCK_BRIEF_AUTO_EVENTS", "0")
+    assert held.run() == 0 and held.calls == []
+
+
+def test_locked_calendar_is_not_replaced_by_a_few_tickers(held, monkeypatch):
+    """Dropbox đang giữ file: không đọc được lịch cũ mà vẫn ghi thì lịch của mọi mã khác mất tới mai."""
+    before, real = held.path.read_bytes(), ev.Path.read_bytes
+
+    def locked(self):
+        if self == held.path:
+            raise PermissionError("Dropbox đang giữ file")
+        return real(self)
+    monkeypatch.setattr(ev.Path, "read_bytes", locked)
+    held.run()
+    monkeypatch.setattr(ev.Path, "read_bytes", real)
+    assert held.path.read_bytes() == before and ev.asked_today() == set()
 
 
 # ─── Thế hệ 6: Reference().company(t).events() → cột đọc của `_extract_upcoming` ───

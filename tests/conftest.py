@@ -267,3 +267,11 @@ def _no_ops_alerts_anywhere(monkeypatch):
     for env in _ops.ENVS:
         monkeypatch.setenv(env, "0")
     monkeypatch.setattr(_ops, "_default_send", _blocked)
+
+
+@pytest.fixture(autouse=True)
+def _no_holdings_note_or_exchange_status_anywhere(monkeypatch):
+    """Test chạy `cmd_all` thật không được gửi tin danh mục hay gọi connector DNSE. Test của hai
+    module tự bật lại."""
+    monkeypatch.setenv("VNSTOCK_HOLDINGS_NOTE", "0")
+    monkeypatch.setenv("VNSTOCK_EXCHANGE_STATUS", "0")

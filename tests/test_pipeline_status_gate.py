@@ -150,6 +150,40 @@ def test_clean_run_marks_success_with_today_and_zero_errors(status_file):
     assert done is True and st["errors"] == 0
 
 
+@needs_vnstock
+def test_marker_names_the_tickers_that_failed_and_a_clean_run_clears_them(status_file):
+    """Tin tối danh mục phải biết MÃ NÀO chưa có giá chốt, không chỉ bao nhiêu mã lỗi. Danh sách không
+    được đụng tới cửa `--skip-if-done`."""
+    vu = _updater_mod()
+    at = dict(today=_today(), now=f"{_today()}T19:00:00", machine="PICHU")
+    upd = vu.updater_status_update({"error": 2, "updated": 9, "failed_tickers": ["SSI", "FPT"]}, **at)
+    assert upd["failed_tickers"] == ["FPT", "SSI"] and upd["errors"] == 2
+    rl.write_pipeline_status("updater", upd)
+    assert rl.is_already_done_today("updater")[0] is False
+    rl.write_pipeline_status("updater", vu.updater_status_update({"error": 0, "updated": 11}, **at))
+    assert rl.read_pipeline_status()["updater"]["failed_tickers"] == []
+    assert rl.is_already_done_today("updater")[0] is True
+
+
+@needs_vnstock
+@pytest.mark.parametrize("workers", [1, 3])
+def test_run_update_reports_which_tickers_failed(tmp_path, monkeypatch, workers):
+    """Nguồn trả rỗng (DGC) không tính là lỗi, nhưng bar cuối của mã đó cũng chưa được lấy lại."""
+    vu = _updater_mod()
+    status = {"AAA": "delisted", "DGC": "no_new_data", "FPT": "error", "SSI": "updated", "VCB": "error"}
+    for t in status:
+        (tmp_path / "prices" / f"ticker={t}").mkdir(parents=True)
+
+    def fetch(ticker, *a, **k):
+        if ticker == "VCB" and workers > 1:
+            raise RuntimeError("luồng chết")                    # ngoại lệ bay khỏi update_ticker cũng là lỗi
+        return {"ticker": ticker, "status": status[ticker], "new_days": 0, "error": "x"}
+    monkeypatch.setattr(vu, "update_ticker", fetch)
+    stats = vu.run_update(str(tmp_path), workers=workers, delay=0, skip_weekends=False)
+    assert stats["failed_tickers"] == ["DGC", "FPT", "VCB"]
+    assert (stats["error"], stats["updated"], stats["up_to_date"], stats["delisted"]) == (2, 1, 1, 1)
+
+
 # ── 16/09: cửa so PHIÊN PHỦ, không so ngày lịch ─────────────────────────────
 # Hai lỗ hổng đường chạy bù (StartWhenAvailable): (1) máy tắt 18:00 T2, bật
 # 08:20 T3 ⇒ sync bù lấy bar tới T2 nhưng đóng dấu NGÀY T3 ⇒ task 18:00 T3

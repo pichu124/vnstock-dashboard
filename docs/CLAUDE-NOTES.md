@@ -7011,6 +7011,32 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 📒 U91. DANH MỤC GÓI 1 — tin tối, kế hoạch thoát, tập trung, nút Bán, cờ của Sở (24/12)
+
+Nguồn đề xuất: `docs/research/DE-XUAT-TINH-NANG-2026-12.md`. Lõi `vnstock_holdings.py`, tin `vnstock_holdings_note.py`, cờ
+`vnstock_exchange_status.py`, trang `dashboard/portfolio_panels.py`. Đơn vị: danh mục/kế hoạch/sổ bán = ĐỒNG, kho giá = NGHÌN.
+
+**Luật chung khi nghi ngờ:** không chắc mức cắt lỗ phải quy đổi thế nào ⇒ so với mức CAO hơn trong hai mức có thể, in cả hai,
+`review=True`. Không bao giờ hạ mức trong im lặng, không tự tắt cảnh báo, không gọi một phiên chưa kiểm được là "không có gì".
+Các lỗi dưới đây đều là chỗ luật này từng bị phá, người soát dựng lại được bằng code:
+
+- Kho đã điều chỉnh giá mà app không biết sự kiện nào ⇒ mức bị hạ im lặng. Người dùng có thể đã gõ mức theo giá SAU quyền.
+- Có sự kiện biết tên nhưng không giải thích hết hệ số đo được: cổ tức nhỏ đến sau từng tắt cảnh báo đang réo.
+- Tỉ lệ ba chữ số thập phân ("11.745%", "100:12.345") từng đọc gấp 1,000 lần ⇒ mức cắt lỗ còn vài trăm đồng.
+- Tiêu đề không có ngày GDKHQ từng lấy ngày CÔNG BỐ thay. Nay chỉ lấy ngày chốt, lùi một phiên. Cùng sự kiện ghi hai lần
+  trong một ngày chỉ tính một.
+- So với bar GIỮA PHIÊN rồi đánh dấu "đã gửi" ⇒ lượt 18:00 bỏ qua. Cửa chung `vnstock_rollup.prices_final`; mã cập nhật hỏng
+  (`failed_tickers` trong marker updater) không được so.
+- Tin gửi hỏng: báo mỗi phiên. "Đã so tới phiên nào" ghi RIÊNG TỪNG MÃ (`checked` trong `holdings_note.json`), chỉ tiến khi
+  thật sự so được: mã lỗi nguồn, đang cách ly hay phiên lỡ tin đều được so bù khi có giá (tối đa 5 phiên). Một ngày chung cho
+  cả danh mục từng nuốt mất mã thủng mức.
+- Còn hở, chấp nhận: hàng chỉ có ngày chốt mà ngày đó là phiên đầu sau Tết hay nghỉ bù thì GDKHQ tính lùi sai (repo không có
+  lịch âm); mức gõ đúng hôm GDKHQ thật khi đó bị chia thêm một lần.
+
+**Tin tối là tin RIÊNG, không qua AI, ≤ 10 dòng, không in số lượng hay số tiền.** Brief chiều vẫn có mục danh mục của nó.
+Dòng bị cắt vì quá 10 thì KHÔNG ghi là đã báo, tối sau hiện lại.
+**Cờ của Sở** cần `python run.py exchange-status --probe` một lần trên 🖥️; chưa probe thì im lặng.
+
 # 🔁 U90. HNX SANG HOSE — nghỉ 24–25/12, giao dịch lại 28/12/2026
 
 299 cổ phiếu HNX đóng cửa phiên cuối 23/12, sang HOSE 28/12 (±7% ngay phiên đầu, tham chiếu = đóng cửa 23/12, vào

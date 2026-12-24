@@ -578,6 +578,82 @@ def test_cmd_all_reports_a_soft_step_crash_after_the_brief(tmp_path, monkeypatch
     assert _all(no_sync=True) == 0 and len(on) == 1                     # nút dashboard: không báo
 
 
+# Tin danh mục mất là mỗi phiên một sự cố riêng, không phải "mục doctor vẫn còn xấu".
+
+@pytest.fixture
+def note(tmp_path, monkeypatch, on):
+    """Một lượt `cmd_all` thật với bước holdings-note hỏng; trả các tin gửi trong lượt đó."""
+    monkeypatch.setenv("VNSTOCK_HOLDINGS_NOTE", "1")
+    monkeypatch.setattr(doc, "_META", tmp_path / "_meta")
+    monkeypatch.setattr(doc, "run_checks", lambda net=False: [_r("a", "ok")])
+    monkeypatch.setattr(runpy, "cmd_doctor", lambda a: 0)
+
+    def night(day, hour=19, *, news=None, audit=0, **kw):
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2026, 12, day, hour)
+
+        def step(result):
+            def fn(args):
+                if isinstance(result, BaseException):
+                    raise result
+                return result
+            return fn
+        monkeypatch.setattr(runpy, "_datetime", Clock)
+        monkeypatch.setattr(runpy, "_all_steps", lambda a: [
+            ("news", step(news or 0)),
+            ("holdings-note", step(RuntimeError("không gửi được tin danh mục sau 3 lần"))),
+            ("audit", step(audit)), ("brief", step(0))])
+        n = len(on)
+        _all(warehouse=str(tmp_path), **kw)
+        return on[n:]
+    return night
+
+
+def test_a_lost_holdings_note_is_reported_every_session(note):
+    for day, kw in ((22, {}), (23, {}), (24, {}), (25, {"no_sync": True})):
+        sent = note(day, **kw)
+        assert len(sent) == 1, day
+        assert f"{day}/12" in sent[0] and "chưa gửi được" in sent[0]
+        assert "không gửi được tin danh mục sau 3 lần" in sent[0]
+        assert "🖥️ DESKTOP" in sent[0] and "python run.py holdings-note" in sent[0]
+
+
+def test_a_lost_holdings_note_is_reported_once_per_session(note):
+    assert len(note(24)) == 1
+    assert note(24, 21, no_sync=True) == [] and note(25, 9, no_sync=True) == []     # vẫn là phiên 24/12
+    assert len(note(25)) == 1
+
+
+def test_a_lost_holdings_note_leaves_the_quiet_rule_of_other_steps_alone(note):
+    crash = KeyError("time")
+    first = note(22, news=crash)
+    assert len(first) == 2 and sum("Bước news" in t for t in first) == 1
+    assert all("holdings-note" not in t for t in first if "Bước news" in t)
+    assert len(note(23, news=crash)) == 1                                           # news im, tin danh mục vẫn báo
+
+
+def test_a_lost_holdings_note_is_reported_when_a_later_step_stops_the_run(note):
+    sent = note(24, audit=2)
+    assert any("Pipeline dừng ở bước audit" in t for t in sent)
+    assert sum("chưa gửi được" in t for t in sent) == 1
+
+
+def test_a_report_telegram_refused_is_tried_again_in_the_same_session(note, on, monkeypatch):
+    def down(text):
+        raise ConnectionError("mất mạng")
+    monkeypatch.setattr(ops, "_default_send", down)
+    note(24)
+    monkeypatch.setattr(ops, "_default_send", on.append)
+    assert len(note(24, 22, no_sync=True)) == 1
+
+
+def test_no_report_when_the_holdings_note_is_switched_off(note, monkeypatch):
+    monkeypatch.setenv("VNSTOCK_HOLDINGS_NOTE", "0")
+    assert note(24) == []
+
+
 def test_cmd_all_reports_a_brief_that_failed_without_any_message(tmp_path, monkeypatch, on, capsys):
     nightly = runpy._nightly_doctor_alert
     _steps(monkeypatch)

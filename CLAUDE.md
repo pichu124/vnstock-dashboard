@@ -44,7 +44,7 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   Mặt tiền `vnstock_auth.get_vnstock(t)`. Không tắt `SchemaChangeWarning`
   (`keep_schema_warnings()` sau mọi `filterwarnings("ignore")`). Updater KHÔNG còn nhánh
   fallback riêng: thứ tự nguồn dự phòng nằm trong `VNSTOCK_SOURCE`; dấu hiệu lỗi là `❌ N lỗi`.
-  Marker `pipeline_status` của updater chỉ ghi khi lỗi = 0 — đừng đọc thành "updater không chạy".
+  Marker `pipeline_status` của updater: còn mã lỗi thì vẫn ghi, `last_result` = "partial".
   ⚠️ Đổi nguồn/thứ tự trong `VNSTOCK_SOURCE` có thể lệch cơ sở với kho cũ ⇒ mã vào sổ cách ly
   hàng loạt: đối chiếu TRƯỚC bằng `scripts/probe_price_basis.py`.
 - Orchestrator: `python run.py <sub>` — scan / doctor / sync / validate / audit / test /
@@ -106,6 +106,7 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   `vnstock_news_feeds` + `vnstock_sentiment`; cảnh báo mỗi giờ `vnstock_news_alert.py` (chạy ở
   ĐÚNG MỘT máy). **Chiến lược**: `vnstock_strategy` (AST sandbox), `vnstock_train`. **Bộ nhớ
   brief**: `vnstock_memory` (SQLite). **Gửi**: `vnstock_telegram`.
+- **Danh mục**: lõi `vnstock_holdings`, tin tối `vnstock_holdings_note` (riêng, không AI), cờ Sở `vnstock_exchange_status` (U91).
 - **Đa tài sản** `vnstock_assets*` · **phái sinh NN** `vnstock_futures_foreign*` · **connector
   MCP chạy bóng** `vnstock_mcp_enrich.py` · **thước đo kỹ thuật** `vnstock_ta_score*`,
   `vnstock_indicators`.

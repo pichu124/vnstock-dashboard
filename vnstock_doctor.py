@@ -1696,6 +1696,10 @@ _DANGEROUS_SWITCHES = {
                               "Telegram không nhận gì",
     "VNSTOCK_NEWS_ALERT": "tắt cảnh báo tin mỗi giờ — task 'VnStock News Alert' "
                           "chạy mà Telegram không nhận tin",
+    "VNSTOCK_HOLDINGS_NOTE": "tắt tin tối danh mục — đóng cửa dưới mức cắt lỗ "
+                             "cũng không ai báo",
+    "VNSTOCK_EXCHANGE_STATUS": "thôi kiểm cờ của Sở cho mã đang giữ — tin tối "
+                               "và trang Danh mục không nhắc tới cờ nữa",
     "VNSTOCK_BRIEF_AUTO_REFRESH": "brief thôi tự làm mới độ rộng thị trường "
                                   "→ có thể báo số giữa phiên",
     "VNSTOCK_BRIEF_AUTO_RECONCILE": "thôi tự đóng lệnh quá hạn → sổ lệnh đầy "

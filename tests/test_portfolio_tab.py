@@ -13,6 +13,13 @@ import pytest
 from tests.conftest import needs
 
 
+@pytest.fixture(autouse=True)
+def _limits_from_tmp(tmp_path, monkeypatch):
+    """Trang đọc vốn/ngưỡng ở `vnstock_strategy._SIZING_CONFIG`: đường dẫn kho THẬT, không theo kho tạm."""
+    import vnstock_strategy
+    monkeypatch.setattr(vnstock_strategy, "_SIZING_CONFIG", tmp_path / "_meta" / "sizing_config.json")
+
+
 def test_module_imports_without_streamlit():
     """The tab module must be importable even when Streamlit is not
     available — Streamlit is only imported inside render_portfolio_tab."""
@@ -373,11 +380,13 @@ def test_delete_failure_keeps_portfolio_and_selection(tmp_path: Path, monkeypatc
     if failure == "ghi":
         monkeypatch.setattr(pio, "_REPLACE_BACKOFF", 0)
         monkeypatch.setattr(_os, "replace", _locked)
-    else:                                       # lần đọc ĐẦU (lúc bấm) lỗi, lượt vẽ đọc được
+    else:                       # mọi lần THỬ LẠI lúc bấm đều lỗi, lượt vẽ kế tiếp đọc được
+        import vnstock_holdings as h
+        monkeypatch.setattr(h, "_READ_PAUSE", 0)
         real_read_text, calls = Path.read_text, []
 
         def _read_once_locked(self, *a, **k):
-            if self == path and not calls:
+            if self == path and len(calls) < h._READ_TRIES:
                 calls.append(self)
                 _locked()
             return real_read_text(self, *a, **k)

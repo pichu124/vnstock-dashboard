@@ -98,6 +98,39 @@
   + `vnstock_futures_foreign_view` (thuần: Σ mua−bán từ niêm yết, sau đáo hạn, chuỗi, sai số). Bước `futures-foreign`
   TRƯỚC brief; mục brief `📑` = dòng CODE (guard `enforce_futures_foreign_section`); tab `📑 Phái sinh NN`; doctor
   `futures_foreign`. `run.py futures-foreign --show|--seed|--force|--dry-run`.
+- **Danh mục đang giữ** (24/12): `vnstock_holdings` là nguồn luật DUY NHẤT cho kế hoạch thoát (mức cắt lỗ + lệnh ở công ty
+  chứng khoán), tập trung, tiền mặt, sổ bán; trang Danh mục (`dashboard/portfolio_panels.py`) và tin tối cùng gọi nên
+  không lệch nhau. File `_meta/holding_plans|holding_limits|sales_history.json` (ĐỒNG; giá kho là NGHÌN), đọc CHẶT: hỏng
+  thì raise, không coi là rỗng. Mức cắt quy đổi qua ngày không hưởng quyền LÚC ĐỌC, không ghi ngược.
+  `vnstock_holdings_note` (bước `holdings-note`, sau `test`): mỗi nguồn dòng là một hàm trong `_SOURCES`, một nguồn nổ
+  thành một dòng "chưa kiểm được"; chưa so được mức nào thì nói tên mã, không bao giờ báo yên giả. Một tin mỗi PHIÊN
+  PHỦ, chạy bù sáng hôm sau vẫn gửi (khác brief); dấu + nền "Vừa đổi" ở `_meta/holdings_note.json` (hỏng ⇒ chép `.corrupt`,
+  coi như lần đầu). `run.py holdings-note --dry-run` xem trước, `--force` gửi lại.
+  Giá giữa phiên (📥 rồi 🧩 trước lượt tối): `vnstock_rollup.why_prices_not_final(kho, phiên)` soi marker updater, chưa phủ
+  phiên hoặc lượt gần nhất không lấy được mã nào ⇒ `not_final`, không gửi, không đóng dấu (lượt có sync thì `run.py` báo mất
+  tin); `--force` vẫn gửi, đầu tin ghi "giá chưa chốt" và cũng không đóng dấu. Không có hoặc không đọc được marker ⇒ coi là
+  đã chốt; mọi mã đang giữ có bar SAU phiên cũng là đã chốt, vì updater lấy lại bar cuối trước khi nối. Mã trong
+  `failed_tickers` của marker hoặc trong sổ cách ly mà bar cuối đúng là bar phiên này ⇒ "chưa có giá chốt", không so.
+  So bù: mỗi mã có mức cắt mang MỘT mốc riêng = phiên cuối đã so được thật, chỉ dời khi so được (chưa có giá chốt, cách ly,
+  không có bar, không rõ mức ⇒ đứng yên). Mỗi tối `_catch_up` so mọi phiên sau mốc (tối đa 5, lịch = bỏ cuối tuần + phải có
+  cổ phiếu có bar) với kế hoạch có `set_on` ≤ phiên đó. Một cơ chế này lo cả tối mất tin, giá về muộn, mã vừa hết cách ly, file
+  danh mục/kế hoạch hỏng và tin đầu tiên không gửi được (mốc đầu ghi TRƯỚC khi gửi, `close` vẫn null nên phiên chưa tính là đã
+  gửi). Không chắc kho đã chia giá cũ cho quyền sau đó chưa thì so với mức CAO hơn.
+  Khoá trong `holdings_note.json`: `close` (phiên đã gửi) · `checked` = `{mã: ngày}`, thêm `"*"` cho mã chưa có dòng riêng (mới
+  mua, mới đặt mức): dời mỗi tối đọc được kế hoạch; file cũ ghi một ngày chung thì ngày đó thành `"*"` · `basis`, `checks` (tập
+  trung) · `flags`, `flags_failed` (cờ của Sở) · `stops` · `qty`, `qty_at` (số lượng từng mã của các lô đã có tới phiên nào) ·
+  `grown` = `{mã: [ngày GDKHQ, số lượng các lô mua trước ngày đó, tỉ lệ]}` · `remind` (mã còn nợ câu nhắc sửa số lượng). File cũ
+  thiếu khoá vẫn đọc được. Dòng "Vừa đổi" hay câu nhắc số lượng bị cắt vì quá 10 dòng ⇒ nền của
+  khoá đó giữ như cũ (`_Ctx.undo`), tối sau nói lại; thêm dòng loại này PHẢI thêm một mục undo.
+  Mức cắt app tự quy đổi: nói MỘT lần ("quy đổi từ X sang Y", khoá `stops` = `[mức gõ, ngày đặt, mức đã nói]`). Câu "Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt" chỉ khi đã so được thật, không có
+  việc cần quyết định, không còn kế hoạch cũ bị bỏ ngoài và không mã nào nằm giữa hai mức chưa rõ. Tập trung: báo khi lần
+  trước chưa phải `fail` (kể cả tối đầu); vừa chia thêm cổ phiếu ⇒ lô mua trước ngày GDKHQ tính theo số lượng × (1 + tỉ lệ)
+  tới khi số lượng của CHÍNH các lô đó tăng (lô mua từ ngày GDKHQ trở đi không tính, bán bớt thì nhớ số còn lại), dòng vượt
+  ngưỡng ghi rõ điều đó, nhắc sửa số lượng một lần. Tiêu đề không có tỉ
+  lệ (`event_kind` = None: ESOP, phát hành riêng lẻ, quyền mua) ⇒ "có sự kiện", không gọi là ngày không hưởng quyền.
+  `vnstock_exchange_status` (bước `exchange-status`, trước `holdings-note`): cờ của Sở qua DNSE MCP, kèm ba mã đối chứng
+  vì trường trống không phân biệt được "không có cờ" với "nguồn bỏ trường"; bật bằng `--probe`. Tạm ngưng do HNX nghỉ
+  chuyển sàn xét theo NGÀY CỦA CÂU TRẢ LỜI (`as_of`), và chỉ bỏ qua cho phiên trước 28/12: từ đó còn ngưng là ngưng thật.
 - `vnstock_corp_ratio` — đọc TỈ LỆ QUYỀN từ tiêu đề sự kiện (hàm thuần).
   `adjusts_price(title)` lọc sự kiện chỉ chốt danh sách DỰ HỌP (ĐHĐCĐ, lấy ý
   kiến bằng văn bản) — chúng KHÔNG đổi giá tham chiếu, gắn ⚠️ GDKHQ cho chúng
@@ -126,8 +159,8 @@
   `VNSTOCK_SOURCE` (hoặc nguồn dự phòng trả bar) có thể lệch cơ sở với kho cũ ⇒ mã
   vào sổ cách ly hàng loạt: đối chiếu trước bằng `probe_price_basis`. Triage in `0d` (kho có bar hôm nay) KHÔNG có nghĩa kho sạch
   (14/09: BMI/DVN/DVP/ELC `0d` mà rebase vẫn thấy vách 06–09/09).
-- `vnstock_ops_alerts` — 4 tin Telegram báo vận hành hỏng (23/12): `notify_stop` + `claude_preflight` +
-  `run_doctor_diff` gọi từ `cmd_all`, `run_watchdog` từ `cmd_news_alert` (💻). Không hàm nào đổi mã thoát
+- `vnstock_ops_alerts` — 5 tin Telegram báo vận hành hỏng (23/12): `notify_stop` + `claude_preflight` +
+  `run_doctor_diff` + `notify_note_lost` gọi từ `cmd_all`, `run_watchdog` từ `cmd_news_alert` (💻). Không hàm nào đổi mã thoát
   của bước gọi nó; import cấp module chỉ thư viện chuẩn vì updater/rollup gọi `exit_2_on_crash()`
   trước khi nạp pandas. Hành vi + công tắc: `docs/VAN-HANH.md`.
 - `vnstock_basis_heal` — bước con `basis-heal` CUỐI `run.py sync` (08/12): sổ cách ly

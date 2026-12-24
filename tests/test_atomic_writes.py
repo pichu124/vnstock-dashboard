@@ -181,6 +181,9 @@ _MUST_BE_ATOMIC = [
     ("vnstock_session_stats.py", "market_session_stats.json — mốc so GTGD"),
     ("run.py", "test_status.json — badge sidebar chặn merge/deploy"),
     ("vnstock_doctor.py", "doctor_status.json — badge sidebar"),
+    ("vnstock_holdings.py", "kế hoạch thoát, ngưỡng, tiền mặt, sổ bán + danh mục — user gõ tay, mất là mất hẳn"),
+    ("vnstock_holdings_note.py", "holdings_note.json — dấu đã gửi + nền 'Vừa đổi'; cụt là gửi trùng"),
+    ("vnstock_exchange_status.py", "exchange_status.json — cờ của Sở + dấu probe; cụt là bước đêm tắt"),
     ("vnstock_macro.py", "macro_indicators.json — PMI user nhập tay, cụt là không tải lại được"),
 ]
 

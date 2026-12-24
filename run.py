@@ -786,6 +786,10 @@ def cmd_test(args) -> int:
             "tests/test_assets_links.py",     # P4 độ nhạy cổ phiếu ↔ vàng/dầu/USD (U85)
             "tests/test_assets_brief.py",     # P5 mục 🪙 trong brief + cảnh báo Telegram biến động (U86)
             "tests/test_futures_foreign.py",  # vị thế phái sinh khối ngoại: kho/MCP/mục 📑/doctor (U88)
+            "tests/test_holdings.py",         # danh mục: mức cắt lỗ, tập trung, sổ bán
+            "tests/test_portfolio_panels.py",  # trang Danh mục: kế hoạch thoát, tập trung, bán
+            "tests/test_holdings_note.py",    # tin tối danh mục
+            "tests/test_exchange_status.py",  # cờ của Sở (connector DNSE)
             "tests/test_claude_steps.py",
             "tests/test_macro.py",
             "tests/test_news_feeds.py",
@@ -1224,6 +1228,17 @@ def cmd_futures_foreign(args) -> int:
             return 1 if _run(cmd + ["--" + flag.replace("_", "-")]) != 0 else 0
     cmd.append("--force" if getattr(args, "force", False) else "--refresh")
     return 1 if _run(cmd) != 0 else 0
+
+
+def cmd_exchange_status(args) -> int:
+    """Cờ của Sở (cảnh báo, hạn chế, tạm ngưng) cho mã đang giữ + theo dõi, một lượt DNSE MCP.
+
+    Trong pipeline: TRƯỚC `holdings-note` (tin tối đọc kết quả). No-op tới khi `--probe` đạt một lần.
+    Không bao giờ trả 2. Kill-switch: VNSTOCK_EXCHANGE_STATUS=0.
+    Tay: `run.py exchange-status --probe | --show | --force | --dry-run`."""
+    flag = next((f for f in ("probe", "show", "force", "dry_run") if getattr(args, f, False)), "refresh")
+    return 1 if _run([sys.executable, str(REPO_ROOT / "vnstock_exchange_status.py"),
+                      "--" + flag.replace("_", "-")]) != 0 else 0
 
 
 ASSETS_MCP_STALE_H = 6
@@ -1756,6 +1771,27 @@ def _should_push_close(now, marker: Path, started=None) -> "tuple[bool, str]":
     return True, ""
 
 
+def cmd_holdings_note(args) -> int:
+    """Tin tối danh mục (`vnstock_holdings_note`): một tin mỗi PHIÊN PHỦ, theo dấu riêng.
+
+    KHÔNG qua cửa `_should_push_close`: chạy bù sáng hôm sau vẫn gửi (mức cắt lỗ bị thủng thì muộn
+    còn hơn không, tin ghi rõ phiên). Giá phiên chưa chốt (🧩 giữa ngày) thì module tự bỏ qua, không
+    đóng dấu; lượt CÓ sync của chính phiên đó mà vẫn chưa chốt thì không còn lượt nào gửi hộ ⇒
+    `args.note_lost`. Telegram từ chối ⇒ ngoại lệ bay lên `cmd_all`. Cả hai: `_note_lost_alert`.
+    Kill-switch: VNSTOCK_HOLDINGS_NOTE=0."""
+    import vnstock_holdings_note as _hn
+    now, warehouse = _datetime.now(), REPO_ROOT / getattr(args, "warehouse", "data_warehouse")
+    session, started = _close_session_date(now), getattr(args, "pipeline_started", None)
+    status = _hn.run(warehouse, session, now, dry_run=getattr(args, "dry_run", False),
+                     force=getattr(args, "force", False))
+    if (status == "not_final" and started and not getattr(args, "no_sync", False)
+            and _close_session_date(started) == session):
+        from vnstock_rollup import why_prices_not_final
+        args.note_lost = why_prices_not_final(warehouse, session)
+        return 1
+    return 1 if status == "sent_unmarked" else 0
+
+
 def cmd_brief(args) -> int:
     """Bước CUỐI pipeline đêm (user chốt 29/07 — trước đây chạy brief tay):
     sinh brief CHIỀU + đẩy Telegram (vnstock_telegram.push_close_brief →
@@ -1974,9 +2010,12 @@ def _all_steps(args) -> "list[tuple[str, object]]":
         ("assets",       cmd_assets),
         # U88: TRƯỚC brief — mục 📑 đọc kho này; lỗi ở đây chỉ làm brief ghi "chưa lấy được số".
         ("futures-foreign", cmd_futures_foreign),
+        ("exchange-status", cmd_exchange_status),
         ("horizons",     cmd_horizons),
         ("allocation",   cmd_allocation),
         ("test",         cmd_test),
+        # Trước brief và không cần brief: đêm brief hỏng thì mức cắt lỗ vẫn tới người đọc.
+        ("holdings-note", cmd_holdings_note),
         ("audit",        cmd_audit),
         ("train",        cmd_train),
         ("reflection",   cmd_reflection),
@@ -2059,6 +2098,20 @@ def _nightly_doctor_alert(args, crashed: "list[tuple[str, BaseException]]",
         print(f"[ops-alert] ⚠ khám cuối phát lỗi: {type(e).__name__}: {e}")
 
 
+def _note_lost_alert(args, crashed: "list[tuple[str, BaseException]]") -> None:
+    """Bước holdings-note nổ, hoặc sync xong mà giá vẫn chưa chốt: báo riêng MỖI phiên, kể cả lượt
+    --no-sync (chỉ khi nổ) và lượt dừng giữa chừng."""
+    exc, not_final = dict(crashed).get("holdings-note"), getattr(args, "note_lost", "")
+    if exc is None and not not_final:
+        return
+    try:
+        import vnstock_ops_alerts as _ops
+        _ops.notify_note_lost(REPO_ROOT / getattr(args, "warehouse", "data_warehouse") / "_meta",
+                              _close_session_date(args.pipeline_started), exc, not_final)
+    except Exception as e:
+        print(f"[ops-alert] ⚠ báo mất tin danh mục lỗi: {type(e).__name__}: {e}")
+
+
 def cmd_all(args) -> int:
     """sync → validate → screener → news → foreign-flow → macro → allocation
     → test → audit → train → reflection → doctor → brief (đẩy brief chiều
@@ -2110,11 +2163,13 @@ def cmd_all(args) -> int:
             print(f"[run.py] {name} returned hard failure (rc={rc}) → stopping")
             print(_format_step_summary(durations))
             _on_hard_stop(args, name, rc, crash, names[i + 1:])
+            _note_lost_alert(args, crashed)
             return 2
         if rc == 1:
             print(f"[run.py] {name} returned warnings → continuing")
     print("\n" + _format_step_summary(durations))
-    _nightly_doctor_alert(args, crashed, claude_told)
+    _nightly_doctor_alert(args, [c for c in crashed if c[0] != "holdings-note"], claude_told)
+    _note_lost_alert(args, crashed)
     return 0
 
 
@@ -2550,6 +2605,18 @@ def build_parser() -> argparse.ArgumentParser:
     fg.add_argument("--seed", action="store_true", help="nạp lịch sử từ file seed trong repo (không gọi MCP)")
     fg.add_argument("--force", action="store_true", help="gọi MCP dù kho đã có phiên phủ")
     fg.add_argument("--dry-run", action="store_true", help="in danh sách lượt gọi MCP, không gọi")
+    xs = sub.add_parser("exchange-status",
+                        help="Cờ của Sở cho mã đang giữ + theo dõi (DNSE MCP): lượt đêm (mặc định) / "
+                             "--probe (🖥️ một lần để bật) / --show / --force / --dry-run")
+    xg = xs.add_mutually_exclusive_group()
+    xg.add_argument("--probe", action="store_true", help="gọi thử một lượt; đạt thì bật bước đêm")
+    xg.add_argument("--show", action="store_true", help="in bản mới nhất, không gọi")
+    xg.add_argument("--force", action="store_true", help="gọi dù phiên này đã kiểm")
+    xg.add_argument("--dry-run", action="store_true", help="in lệnh gọi, không gọi")
+    hn = sub.add_parser("holdings-note",
+                        help="Tin tối danh mục lên Telegram: mức cắt lỗ, lệnh, tập trung, cờ của Sở")
+    hn.add_argument("--dry-run", action="store_true", help="in tin, không gửi, không ghi dấu")
+    hn.add_argument("--force", action="store_true", help="gửi lại dù phiên này đã gửi")
     mp = sub.add_parser("mcp-enrich",
                         help="Connector MCP (TCBS) cho mã đang giữ + lệnh mở — chạy bóng "
                              "(cp chờ niêm yết, công bố) / --show")
@@ -2673,6 +2740,8 @@ _DISPATCH = {
     "assets": cmd_assets,
     "assets-mcp": cmd_assets_mcp,
     "futures-foreign": cmd_futures_foreign,
+    "exchange-status": cmd_exchange_status,
+    "holdings-note": cmd_holdings_note,
     "allocation": cmd_allocation,
     "reflection": cmd_reflection,
     "train": cmd_train,

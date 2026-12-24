@@ -9,12 +9,12 @@ tests without requiring the Streamlit runtime.
 State
 -----
 Positions are persisted to ``<warehouse>/_meta/portfolio.json`` as a
-list of ``{ticker, quantity, buy_price, buy_date}`` dicts. The
-``_save_portfolio`` writes atomically via ``vnstock_parquet_io.write_json_atomic``
-and RAISES on failure. A corrupt file is NOT read as ``[]``: the tab shows
-``st.error`` and hides every write action — otherwise "Thêm" would overwrite
-the whole portfolio with ``[] + 1`` and Dropbox would push that to the other
-machine.
+list of ``{ticker, quantity, buy_price, buy_date}`` dicts, read and written by
+``vnstock_holdings`` (atomic, RAISES on failure). A corrupt file is NOT read as
+``[]``: the tab shows ``st.error`` and hides every write action — otherwise
+"Thêm" would overwrite the whole portfolio with ``[] + 1`` and Dropbox would
+push that to the other machine. Exit plans, limits and sales live in their own
+files next to it and are drawn by ``dashboard/portfolio_panels.py``.
 
 Live price resolution
 ---------------------
@@ -43,33 +43,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from dashboard import ui
+import vnstock_holdings as h
+from dashboard import portfolio_panels as panels, ui
 from dashboard.theme import PLOTLY_BG as _PLOTLY_BG, TOKENS as _T, category_colors as _category_colors, pct_color
-from vnstock_parquet_io import write_json_atomic
 
 
 DEFAULT_WAREHOUSE = Path("data_warehouse")
 
 
-def _portfolio_path(warehouse: Path) -> Path:
-    return warehouse / "_meta" / "portfolio.json"
-
-
-def _load_portfolio(warehouse: Path) -> list[dict]:
-    """Thiếu file ⇒ ``[]`` (hợp lệ). File hỏng/sai dạng/không đọc được ⇒ raise
-    (OSError/ValueError) — caller phải chặn ghi, không coi là danh mục rỗng."""
-    path = _portfolio_path(warehouse)
-    if not path.exists():
-        return []
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not (isinstance(data, list) and all(isinstance(p, dict) for p in data)):
-        raise ValueError("sai định dạng: cần list các vị thế dạng object "
-                         "{ticker, quantity, buy_price, buy_date}")
-    return data
-
-
-def _save_portfolio(warehouse: Path, positions: list[dict]) -> None:
-    write_json_atomic(positions, _portfolio_path(warehouse))
+_portfolio_path, _load_portfolio, _save_portfolio = h.portfolio_path, h.load_positions, h.save_positions
 
 
 def _save_or_report(st, warehouse: Path, positions: list[dict]) -> bool:
@@ -95,7 +77,8 @@ def _delete_position(st, warehouse: Path, idx: int, expected: list[dict]) -> Non
     Chỉ xoá khi CẢ danh mục trên đĩa vẫn đúng là ``expected`` (bản chụp lúc vẽ): máy
     kia/tab khác vừa thêm/xoá, hoặc Streamlit gọi lại callback cũ khi bấm đúp, thì
     dòng ``idx`` có thể đã là lô KHÁC ⇒ từ chối, user chọn lại. So riêng dòng ``idx``
-    không đủ: [A, B, B'] với B' giống hệt B, xoá B xong thì B' về đúng chỉ số đó."""
+    không đủ: [A, B, B'] với B' giống hệt B, xoá B xong thì B' về đúng chỉ số đó.
+    Xoá xong mà mã còn lô khác ⇒ kế hoạch thoát phải nối tiếp, không thì mức cắt thôi được canh."""
     try:
         positions = _load_portfolio(warehouse)
     except (OSError, ValueError) as e:
@@ -106,8 +89,11 @@ def _delete_position(st, warehouse: Path, idx: int, expected: list[dict]) -> Non
                  "lô cần xoá.")
         st.session_state["pf_del_select"] = None
         return
-    if _save_or_report(st, warehouse, [p for j, p in enumerate(positions) if j != idx]):
+    left = [p for j, p in enumerate(positions) if j != idx]
+    if _save_or_report(st, warehouse, left):
         st.session_state["pf_del_select"] = None
+        if warning := h.plan_after_delete(warehouse, positions[idx]["ticker"], positions, left):
+            st.warning(warning)
 
 
 def _live_quote(ticker: str, warehouse: Path) -> dict | None:
@@ -223,22 +209,6 @@ def _unit_suspect(buy_date: str, price_date: str, pnl_pct: float) -> bool:
             or pnl_pct >= _UNIT_TRIPWIRE_GAIN_PCT)
 
 
-def _price_unit_hint(ticker: str, price: float, warehouse: Path) -> str | None:
-    """Câu gợi ý khi giá nhập (đồng) lệch ~1000 lần so với close cuối trong kho; None = hợp lệ
-    hoặc kho chưa có mã. Không tự sửa: chỉ user biết mình định gõ gì."""
-    from vnstock_networth import _close_series
-    from vnstock_price_units import normalize_live_price
-    series = _close_series(ticker, 365, prices_dir=warehouse / "prices")     # nghìn đồng
-    if not series:
-        return None
-    last = series[-1][1] * 1000
-    fixed = normalize_live_price(last, price)
-    if fixed == price:
-        return None
-    return (f"giá mua {price:,.2f} đồng lệch khoảng 1,000 lần so với giá đóng cửa {last:,.0f} đồng "
-            f"của {ticker} trong kho. Ô này nhập theo ĐỒNG — có phải ý bạn là {fixed:,.0f}?")
-
-
 def _corp_events(ticker: str, buy_date: str, price_date: str) -> tuple[list[str], list[str]]:
     """(ngày đổi số lượng, ngày cổ tức tiền) dạng ``dd/mm`` có GDKHQ trong (ngày mua, ngày giá].
     Kho chia giá cũ theo tỉ lệ quyền nhưng sổ danh mục giữ số lượng/giá vốn lúc mua. Tiêu đề
@@ -324,6 +294,8 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
                  "Đã khoá Thêm/Xoá để không ghi đè — sửa hoặc khôi phục file (Dropbox: "
                  "lịch sử phiên bản / bản conflicted copy) rồi tải lại trang.")
         return
+    book = panels.load_book(st, warehouse, positions)
+    panels.conflict_warning(st, book)
 
     with st.sidebar:
         st.markdown('<div class="vn-side-label">Danh mục</div>', unsafe_allow_html=True)
@@ -337,20 +309,24 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
                                          value=0.0, step=100.0,
                                          format="%.0f", key="pf_price")
             _pf_date = st.date_input("Ngày mua", key="pf_date")
+            _exit = panels.exit_inputs(st, book, _pf_ticker, _pf_qty, _pf_price, _pf_date)
             if st.button("✅ Thêm", key="pf_add", use_container_width=True):
                 _missing = [n for n, ok in (("mã", _pf_ticker), ("số lượng", _pf_qty > 0),
                                             ("giá mua", _pf_price > 0)) if not ok]
                 if _missing:
                     st.warning(f"Chưa lưu — còn thiếu: {', '.join(_missing)}.")
-                elif _hint := _price_unit_hint(_pf_ticker, _pf_price, warehouse):
+                elif _pf_date > book.now.date():
+                    st.warning(f"Chưa lưu: ngày mua ở tương lai ({_pf_date:%d/%m/%Y}).")
+                elif _hint := panels.price_unit_hint(_pf_ticker, _pf_price, warehouse):
                     st.warning(f"Chưa lưu — {_hint}")
-                else:
-                    _save_and_rerun(st, warehouse, positions + [{
+                elif panels.save_exit(st, book, _exit) and _save_or_report(st, warehouse, positions + [{
                         "ticker": _pf_ticker,
                         "quantity": _pf_qty,
                         "buy_price": _pf_price,
                         "buy_date": str(_pf_date),
-                    }])
+                }]):
+                    panels.reset_exit_inputs(st)
+                    st.rerun()
 
         if positions:
             st.caption(f"{len(positions)} vị thế")
@@ -362,6 +338,8 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
 
     if not positions:
         st.info("Chưa có vị thế nào. Thêm ở sidebar → Danh mục → ➕ Thêm vị thế")
+        panels.render_concentration(st, book)
+        panels.render_sales(st, book, _events_of)
         return
 
     total_invested = 0.0
@@ -524,6 +502,9 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
             "(ngày·nguồn) và kiểm tra nguồn giá."
         )
 
+    panels.render_plans(st, book)
+    panels.render_concentration(st, book)
+
     # ── Net-worth curve — NAV danh mục vs VNINDEX (món DojoAgents 20/07) ──
     st.markdown("---")
     ui.section("Giá trị danh mục (NAV)")
@@ -583,6 +564,9 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
             st.caption(" ".join(_notes_nw))
     except Exception as _e_nw:
         st.caption("Chưa dựng được đường NAV." + (f" Chi tiết: {_e_nw}" if ui.diag_on() else ""))
+
+    if book.sales:
+        st.caption("Đường này tính từ vị thế còn giữ, phần đã bán không còn trong đó.")
 
     # ── F7: Sector Exposure ────────────────────────────────────────────────
     st.markdown("---")
@@ -732,10 +716,14 @@ def render_portfolio_tab(warehouse: Path | str = DEFAULT_WAREHOUSE) -> None:
         st.caption("Chưa dựng được phân bổ theo ngành."
                    + (f" Chi tiết: {_e7}" if ui.diag_on() else ""))
 
+    panels.render_sell(st, book, lambda i: _delete_label(rows[i], i))
+    panels.render_sales(st, book, _events_of)
+
     st.markdown("<br>", unsafe_allow_html=True)
     # Option là CHỈ SỐ dòng; nhãn vẫn phải DUY NHẤT vì Streamlit serialize bằng nhãn.
     _del_i = st.selectbox(
         "Xoá vị thế", options=[None, *range(len(rows))], key="pf_del_select",
+        help="Dùng khi nhập nhầm. Đã bán thật thì dùng mục Bán.",
         format_func=lambda i: "—" if i is None else _delete_label(rows[i], i))
     if _del_i is not None:
         _idx = rows[_del_i]["idx"]                              # chỉ số trong `positions`

@@ -5,6 +5,7 @@ Bốn tin, mỗi tin một công tắc env (mặc định BẬT, `0` = tắt):
 - `run_watchdog`      💻 laptop mỗi giờ soi marker chung: đêm qua sync/brief có tới kho không;
 - `run_doctor_diff`   sau brief: chỉ mục doctor MỚI xấu đi so với đêm trước, thứ Hai nhắc việc còn mở;
 - `claude_preflight`  đầu phát tối: Claude chết thì báo ngay lúc còn kịp thay token.
+Tin thứ năm, `notify_note_lost` (tin danh mục không gửi được), theo công tắc của chính tin đó.
 
 Không hàm nào được làm hỏng bước gọi nó: lỗi thì in ra log rồi thôi. Import cấp module chỉ
 gồm thư viện chuẩn — updater/rollup gọi `exit_2_on_crash()` trước khi nạp pandas.
@@ -28,6 +29,7 @@ _OFF = ("0", "false", "off", "no")
 
 WATCHDOG_STATE = "watchdog_state.json"
 DOCTOR_STATE = "doctor_alert_state.json"
+NOTE_STATE = "holdings_note_alert.json"
 # Từ 08:00 (chạy bù sáng StartWhenAvailable thường chưa bắt đầu) tới trước phát tối 18:00.
 WATCHDOG_HOURS = range(8, 18)
 # Ngày nghỉ dương lịch cố định. Tết/Giỗ Tổ theo âm lịch thì tin tự ghi "có thể là nghỉ lễ".
@@ -127,6 +129,7 @@ def stop_text(step: str, rc: int, crash: "BaseException | None", skipped: "list[
              f"Lý do: {why}."]
     if skipped:
         lines.append(f"Chưa chạy: {', '.join(skipped)}."
+                     + (" Tin danh mục chưa gửi." if "holdings-note" in skipped else "")
                      + (" Brief chiều chưa gửi." if "brief" in skipped else ""))
     rerun = "python run.py all" + ("" if step in ("sync", "validate") else " --no-sync")
     lines += [f"Xem lỗi, {machine_label()}: Select-String -Path run_daily.log -Pattern "
@@ -137,6 +140,32 @@ def stop_text(step: str, rc: int, crash: "BaseException | None", skipped: "list[
 
 def notify_stop(step: str, rc: int, crash: "BaseException | None", skipped: "list[str]") -> None:
     _send(stop_text(step, rc, crash, skipped, datetime.now()), f"pipeline dừng ở {step}")
+
+
+# ── Tin danh mục không gửi được ──────────────────────────────────────────────
+
+def notify_note_lost(meta: Path, session: date, exc: "BaseException | None", not_final: str = "") -> None:
+    """Mỗi PHIÊN mất tin là một sự cố riêng (tối đó không ai canh mức cắt lỗ), nên không đi qua luật
+    "chỉ báo mục mới" của doctor, vốn im 7 ngày. Cùng phiên thì báo một lần; Telegram từ chối thì
+    không ghi sổ để lượt sau báo lại. `not_final` = bước không nổ mà tự bỏ qua vì giá phiên chưa chốt."""
+    path, day = meta / NOTE_STATE, session.isoformat()
+    if not enabled("VNSTOCK_HOLDINGS_NOTE") or _load(path).get("session") == day:
+        return
+    here = machine_label()
+    why = ([f"Lý do: giá phiên {_dmy(session)} chưa chốt, {not_final}.",
+            f"Làm gì, {here}: python run.py holdings-note --force (tin sẽ ghi \"giá chưa chốt\")"]
+           if exc is None else
+           [f"Lỗi: {type(exc).__name__}: {_short(exc, 160)}",
+            f"Làm gì, {here}: python run.py holdings-note",
+            f"Vẫn lỗi thì xem: {_LAST_TRACE}"])
+    text = "\n".join([
+        f"⚠️ <b>Tin danh mục phiên {_dmy(session)} chưa gửi được</b> ({here})",
+        "Mức cắt lỗ của các mã đang giữ tối nay chưa được báo.", *why])
+    if _send(text, f"tin danh mục phiên {day} chưa gửi được"):
+        try:
+            _save(path, {"session": day})
+        except Exception as e:                          # noqa: BLE001 — báo trùng còn hơn không báo
+            print(f"[ops-alert] ⚠ không ghi được {NOTE_STATE}: {e}")
 
 
 # ── A. Đèn canh chéo máy ─────────────────────────────────────────────────────
@@ -202,10 +231,14 @@ def run_watchdog(meta: Path, now: "datetime | None" = None) -> None:
 
 # ── B. Doctor: chỉ báo mục MỚI xấu đi ────────────────────────────────────────
 
+_LAST_TRACE = ("Select-String -Path run_daily.log -Pattern 'Traceback' -Context 0,15 "
+               "| Select-Object -Last 1")
+
+
 def step_crash_result(step: str, exc: BaseException) -> dict:
     """Bước mềm nổ (pipeline đi tiếp) = một mục doctor giả, đi chung luật chống lặp."""
     here = machine_label()
-    look = f"{here}: Select-String -Path run_daily.log -Pattern 'Traceback' -Context 0,15 | Select-Object -Last 1"
+    look = f"{here}: {_LAST_TRACE}"
     if step == "brief":
         look = f"{here}, chạy lại trong tối nay: python run.py brief. Vẫn lỗi thì xem {look}"
     return {"key": f"step:{step}", "name": f"Bước {step}", "status": "error",

@@ -47,9 +47,10 @@ if st is None:
 ROOT = Path(__file__).resolve().parent.parent
 _UI_FILES = [ROOT / "vnstock_dashboard.py", ROOT / "vnstock_health.py",
              *sorted((ROOT / "dashboard").glob("*.py"))]
-# Tên trùng hàm Streamlit nhưng là API khác (pandas, plotly, chuỗi…) — bỏ khi người nhận rõ ràng
+# Tên trùng hàm Streamlit nhưng là API khác (pandas, plotly, chuỗi, module của repo…) — bỏ khi người nhận rõ ràng
 # không phải Streamlit.
-_NOT_ST = {"pd", "np", "json", "re", "os", "Path", "go", "px", "fig", "df", "datetime", "math"}
+_NOT_ST = {"pd", "np", "json", "re", "os", "Path", "go", "px", "fig", "df", "datetime", "math",
+           "vnstock_vn30"}
 # Bí danh của `streamlit.components.v1` trong code (`components.html` ≠ `st.html`).
 _COMPONENTS = {"_stc", "_comp", "components", "stc"}
 

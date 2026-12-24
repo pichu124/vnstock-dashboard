@@ -187,6 +187,42 @@ def read_pipeline_status() -> dict:
         return {}
 
 
+def _updater_marker(warehouse) -> dict:
+    """Khối "updater" của marker trong `warehouse`; {} khi không có, bị khoá hoặc sai định dạng."""
+    def read(path: Path) -> dict:
+        upd = json.loads(path.read_text()).get("updater")
+        return upd if isinstance(upd, dict) else {}
+    try:
+        return read_existing(Path(warehouse) / "_meta" / PIPELINE_STATUS_PATH.name, read, {})
+    except StoreUnreadable:
+        return {}
+
+
+def why_prices_not_final(warehouse, session: date) -> str:
+    """Vì sao giá phiên `session` trong kho chưa chắc là giá CHỐT; "" khi đã chốt. Bấm 📥 giữa phiên để
+    lại bar DỞ của chính phiên đó, nhìn bar thì không phân biệt được với bar chốt. Chỉ nói "chưa" khi
+    marker updater nói rõ: lượt gần nhất mới phủ phiên trước, hoặc không lấy được mã nào. Không có hay
+    không đọc được marker ⇒ coi là đã chốt, vì chặn oan là mất tin. Mã lỗi lẻ: `failed_tickers`."""
+    upd = _updater_marker(warehouse)
+    covered = marker_covered_session(upd)
+    if covered and covered < session.isoformat():
+        return f"lượt cập nhật giá gần nhất mới phủ phiên {covered[8:10]}/{covered[5:7]}"
+    if (isinstance(upd.get("failed_tickers"), list)
+            and not upd.get("tickers_updated") and not upd.get("tickers_up_to_date")):
+        return "lượt cập nhật giá gần nhất không lấy được giá mã nào"
+    return ""
+
+
+def prices_final(warehouse, session: date) -> bool:
+    return not why_prices_not_final(warehouse, session)
+
+
+def failed_tickers(warehouse) -> set:
+    """Mã mà lượt cập nhật giá gần nhất không lấy được; marker cũ chưa có danh sách này ⇒ rỗng."""
+    names = _updater_marker(warehouse).get("failed_tickers")
+    return set(map(str, names)) if isinstance(names, list) else set()
+
+
 def write_pipeline_status(job: str, update: dict):
     """Merge update vào pipeline_status.json[job], atomic write."""
     PIPELINE_STATUS_PATH.parent.mkdir(parents=True, exist_ok=True)

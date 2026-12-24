@@ -22,6 +22,7 @@ CLI:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import time
@@ -67,12 +68,30 @@ def _fetch_vci_events(ticker: str) -> "pd.DataFrame | None":
     return df.rename(columns=_GEN6_EVENT_COLS)
 
 
+def _session_before(day: date, ticker: str) -> date:
+    """Phiên giao dịch liền trước `day`. Repo không có lịch nghỉ đầy đủ: chỉ trừ được cuối tuần, lễ
+    dương lịch cố định và đợt HNX nghỉ chuyển sàn; Tết, Giỗ Tổ và ngày nghỉ bù thì không biết."""
+    from vnstock_doctor import _prev_trading_day
+    from vnstock_exchange_map import HNX_MOVED, hnx_halted
+    from vnstock_ops_alerts import _FIXED_HOLIDAYS
+    d = _prev_trading_day(day)
+    while (d.month, d.day) in _FIXED_HOLIDAYS or (ticker.upper() in HNX_MOVED and hnx_halted(d)):
+        d = _prev_trading_day(d)
+    return d
+
+
 def _extract_upcoming(df, ticker: str, today) -> list[dict]:
     """Keep rows whose relevant date is in the future. For corp actions use
     ex-rights date (GDKHQ); for meetings/others use start/display date. Uses the
-    rich `event_title_vi` as the description."""
+    rich `event_title_vi` as the description.
+
+    Sự kiện ĐỔI GIÁ mà nguồn chưa cho ngày GDKHQ thì không lấy ngày công bố/bắt đầu thay:
+    `ex_date` là mốc để chia mức cắt lỗ và mốc lệnh mở, mà hôm công bố giá chưa hề điều chỉnh.
+    Chỉ có ngày chốt danh sách thì GDKHQ là phiên liền trước nó: mức cắt lỗ gõ đúng hôm đó đã theo
+    giá mới, ghi trễ một phiên là chia mức thêm lần nữa."""
     if df is None or getattr(df, "empty", True):
         return []
+    from vnstock_corp_ratio import adjusts_price
     df = df.copy()
     df.columns = [str(c).lower() for c in df.columns]
     out: list[dict] = []
@@ -80,18 +99,23 @@ def _extract_upcoming(df, ticker: str, today) -> list[dict]:
         cat = str(r.get("category") or "").upper()
         if cat in _SKIP_CATEGORIES:
             continue
-        ex = _to_date(r.get("exright_date"))
+        title = str(r.get("event_title_vi") or r.get("event_name_vi")
+                    or r.get("event_code") or "Sự kiện")
+        ex, record = _to_date(r.get("exright_date")), _to_date(r.get("record_date"))
+        adjusting = adjusts_price(title)
+        if ex is None and adjusting and record is not None:
+            ex = _session_before(record, ticker)
         if ex is not None:
             kd = ex if ex >= today else None          # GDKHQ: only if upcoming
+        elif adjusting:
+            kd = None
         else:
             kd = next((d for c in ("start_date", "display_date1", "record_date")
                        if (d := _to_date(r.get(c))) is not None and d >= today), None)
         if kd is None:
             continue
-        title = str(r.get("event_title_vi") or r.get("event_name_vi")
-                    or r.get("event_code") or "Sự kiện")[:90]
         out.append({"ticker": ticker.upper(), "ex_date": kd.isoformat(),
-                    "title": title, "category": cat})
+                    "title": title[:90], "category": cat})
     return out
 
 
@@ -114,9 +138,11 @@ MAX_CONSECUTIVE_FAILURES = 3
 # out" × 30s = 9,8′ dù cửa 3-mã-lỗi-liền đã có — thư viện vnstock TỰ THỬ LẠI
 # ~6 lần mỗi call nên "3 mã" = 18 timeout. Hai lưới thêm: (1) NGÂN SÁCH TƯỜNG
 # cho cả lượt refresh — có mã lỗi mà đã quá budget thì dừng ngay (mã lỗi đầu
-# tiên đã ~3′); (2) BACKOFF: lượt refresh trắng tay ghi marker `_meta/
-# upcoming_events.backoff.json`, auto-refresh của brief (`_maybe_refresh_events`)
-# bỏ qua tới hết hạn — hai lượt `--export-pack` liền không đốt 2 × 3′. Chạy tay
+# tiên đã ~3′); (2) BACKOFF: lượt refresh trắng tay VÌ NGUỒN NGÃ (chạm một trong
+# hai cửa trên) ghi marker `_meta/upcoming_events.backoff.json`, auto-refresh của
+# brief (`_maybe_refresh_events`) bỏ qua tới hết hạn — hai lượt `--export-pack`
+# liền không đốt 2 × 3′. Một hai mã hỏi không bao giờ được (huỷ niêm yết, gõ sai)
+# mà cũng ghi thì mã mua chiều đó không được hỏi trước tin tối. Chạy tay
 # `python vnstock_events.py --refresh` KHÔNG xét backoff (cố ý).
 EVENTS_REFRESH_BUDGET_S = 120.0      # env VNSTOCK_EVENTS_REFRESH_BUDGET_S (0 = tắt)
 EVENTS_BACKOFF_MIN = 90.0            # env VNSTOCK_EVENTS_BACKOFF_MIN (0 = tắt)
@@ -141,6 +167,31 @@ def _backoff_min() -> float:
 
 def _backoff_path() -> Path:
     return _META / _BACKOFF_NAME
+
+
+# ── Mã đã hỏi được trong ngày ───────────────────────────────────────────────
+# Ngày sửa của file lịch chỉ nói "hôm nay đã làm mới CÁI GÌ ĐÓ". Mã mua chiều nay không có
+# trong lượt sáng ⇒ tối đó không ai biết nó vừa qua ngày không hưởng quyền.
+_ASKED_NAME = "upcoming_events.asked.json"
+
+
+def asked_today(today: "date | None" = None) -> set:
+    """Mã mà nguồn đã trả lời (kể cả "không có sự kiện") trong hôm nay. Đọc hỏng ⇒ rỗng: hỏi thừa
+    vài mã còn hơn tưởng đã hỏi."""
+    try:
+        d = json.loads((_META / _ASKED_NAME).read_text(encoding="utf-8"))
+        return set(d["tickers"]) if d["date"] == (today or date.today()).isoformat() else set()
+    except Exception:
+        return set()
+
+
+def _mark_asked(tickers) -> None:
+    try:
+        from vnstock_parquet_io import write_json_atomic
+        write_json_atomic({"date": date.today().isoformat(),
+                           "tickers": sorted(asked_today() | set(tickers))}, _META / _ASKED_NAME)
+    except Exception:
+        pass
 
 
 # ── Sổ sự kiện ĐÃ QUA (06/10) ───────────────────────────────────────────────
@@ -273,6 +324,9 @@ def refresh_upcoming(
     vanishing between two same-day runs when a re-fetch hiccupped and overwrote
     the good cache. Only a SUCCESSFUL fetch replaces a ticker's rows (so a
     cancelled event still clears). Returns the saved DataFrame (may be empty).
+
+    `tickers` là vài mã cũng được: mã khác giữ nguyên hàng cũ. File cũ đang bị khoá thì bỏ cả
+    lượt, vì ghi tiếp là lịch của mọi mã khác mất tới lượt làm mới hôm sau.
     """
     tickers = tickers or _default_universe()
     cutoff = date.today() - timedelta(days=keep_back_days)
@@ -281,7 +335,13 @@ def refresh_upcoming(
     prior: dict[str, list[dict]] = {}
     if UPCOMING_EVENTS_PATH.exists():
         try:
-            pdf = pd.read_parquet(UPCOMING_EVENTS_PATH)
+            raw = UPCOMING_EVENTS_PATH.read_bytes()
+        except OSError as e:
+            print(f"[events] không mở được {UPCOMING_EVENTS_PATH.name} ({type(e).__name__}) "
+                  "→ chưa làm mới, giữ file cũ")
+            return _prior_frame({})
+        try:
+            pdf = pd.read_parquet(io.BytesIO(raw))
             for _, r in pdf.iterrows():
                 prior.setdefault(str(r["ticker"]).upper(), []).append(
                     {c: r.get(c) for c in _COLS})
@@ -290,6 +350,8 @@ def refresh_upcoming(
 
     by_ticker: dict[str, list[dict]] = dict(prior)
     refreshed = failed = streak = 0
+    outage = False
+    answered: list[str] = []
     tickers = list(tickers)
     if budget_s is None:
         budget_s = _budget_s()
@@ -304,12 +366,14 @@ def refresh_upcoming(
                 print(f"  [{t}] fetch lỗi — giữ {len(prior.get(key, []))} sự kiện cũ")
             elapsed = time.monotonic() - t_start
             if budget_s and elapsed >= budget_s:
+                outage = True
                 rest = len(tickers) - i - 1
                 print(f"[events] nguồn lỗi và đã {elapsed:,.0f}s ≥ ngân sách {budget_s:,.0f}s "
                       f"→ dừng, giữ cache cũ cho {rest} mã còn lại (30/09: thư viện tự "
                       f"thử lại ~6 lần/mã, 3 mã = 18 timeout = 10′)")
                 break
             if max_consecutive_failures and streak >= max_consecutive_failures:
+                outage = True
                 rest = len(tickers) - i - 1
                 print(f"[events] nguồn lỗi {streak} mã liên tiếp → dừng, giữ cache "
                       f"cũ cho {rest} mã còn lại (đêm 22/09: 52 mã × 30s = 28′)")
@@ -318,15 +382,17 @@ def refresh_upcoming(
         streak = 0
         by_ticker[key] = _extract_upcoming(df, t, cutoff)   # success (may be [])
         refreshed += 1
+        answered.append(key)
         if verbose:
             print(f"  [{t}] {len(by_ticker[key])} sự kiện sắp tới")
 
     if refreshed == 0 and failed:
         # Không lấy được gì → KHÔNG ghi đè file (mtime giữ nguyên) để lượt sau
         # còn được thử lại; ghi là "đã refresh hôm nay" giả trong khi cache
-        # vẫn là hôm qua. Ghi backoff để auto-refresh của brief không thử lại
-        # ngay trong vài giờ tới (mỗi lượt thử = ~3′ timeout).
-        _write_backoff(failed)
+        # vẫn là hôm qua. Nguồn ngã thì ghi backoff để auto-refresh của brief không
+        # thử lại ngay trong vài giờ tới (mỗi lượt thử = ~3′ timeout).
+        if outage:
+            _write_backoff(failed)
         if verbose:
             print(f"  → refresh: 0 mã OK, {failed} mã lỗi — giữ nguyên file cũ")
         return _prior_frame(prior)
@@ -351,6 +417,7 @@ def refresh_upcoming(
     from vnstock_parquet_io import write_table_atomic
     write_table_atomic(_pa.Table.from_pandas(out, preserve_index=False),
                        UPCOMING_EVENTS_PATH)
+    _mark_asked(answered)
     if verbose:
         print(f"  → refresh: {refreshed} mã OK, {failed} mã lỗi (giữ cache cũ), "
               f"tổng {len(out)} sự kiện tương lai")

@@ -568,6 +568,7 @@ def run_update(
 
     stats = {"updated": 0, "up_to_date": 0, "error": 0, "skip": 0, "delisted": 0}
     errors = []
+    unconfirmed = []
     updated_list = []
 
     def _tally(result: dict) -> None:
@@ -579,6 +580,8 @@ def run_update(
             stats["up_to_date"] += 1
             if status == "would_update":
                 updated_list.append(result)
+            elif status == "no_new_data":       # nguồn trả rỗng: bar cuối trong kho chưa được lấy lại
+                unconfirmed.append(result)
         elif status == "error":
             stats["error"] += 1
             errors.append(result)
@@ -655,6 +658,7 @@ def run_update(
             t.add_row("...", f"...và {len(updated_list)-30} mã khác", "")
         console.print(t)
 
+    stats["failed_tickers"] = sorted(r["ticker"] for r in errors + unconfirmed)
     # Hiển thị lỗi
     if errors:
         console.print(f"\n[red]❌ {len(errors)} lỗi:[/red]")
@@ -731,6 +735,9 @@ def updater_status_update(stats: dict, *, today: str, now: str,
     ⇒ doctor/người đọc thành "updater không chạy". KHÔNG đụng
     `last_success_date` ở lượt partial, nên `is_already_done_today` (đòi
     success + đúng hôm nay) vẫn không coi lượt hụt là xong.
+    ``failed_tickers`` = tên các mã lượt này không lấy lại được giá (lỗi, hoặc nguồn
+    trả rỗng): bar phiên này của chúng trong kho có thể là bar dở từ nút 📥, tin tối
+    danh mục không được so mức cắt lỗ với số đó.
     """
     n_err = int(stats.get("error", 0) or 0)
     # Phiên PHỦ (16/09): lượt chạy trước 15:05 chỉ có bar tới phiên trước.
@@ -752,6 +759,7 @@ def updater_status_update(stats: dict, *, today: str, now: str,
         "tickers_updated": int(stats.get("updated", 0) or 0),
         "tickers_up_to_date": int(stats.get("up_to_date", 0) or 0),
         "errors": n_err,
+        "failed_tickers": sorted(stats.get("failed_tickers") or []),
     }
     if n_err == 0:
         out["last_success_date"] = today

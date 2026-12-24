@@ -82,12 +82,16 @@
   3 mã = 18 timeout = 10′ vì thư viện tự thử lại ~6 lần/mã** ⇒ thêm ngân sách
   tường 120s (`VNSTOCK_EVENTS_REFRESH_BUDGET_S`) + backoff 90′ qua marker
   `_meta/upcoming_events.backoff.json` (`VNSTOCK_EVENTS_BACKOFF_MIN`; chạy tay
-  `vnstock_events.py --refresh` không xét); log in
+  `vnstock_events.py --refresh` không xét). `_meta/upcoming_events.asked.json` = `{date, tickers}`: các mã nguồn đã
+  trả lời trong hôm nay (kể cả "không có sự kiện"); lịch đã làm mới hôm nay rồi mà vừa mua mã mới thì lượt sau chỉ
+  hỏi thêm mã chưa có trong danh sách này, xoá file = hỏi lại. Log in
   `[brief] ⏱ <agent>: Ns` từng agent + `ctx+prompt`.
   Updater thế hệ 6 (11/11): KHÔNG còn nhánh fallback KBS — thứ tự nguồn dự phòng nằm
   trong `VNSTOCK_SOURCE` (`.env`), thư viện tự thử theo thứ tự. Dấu hiệu lỗi: `❌ N lỗi`
-  trong log. Marker `pipeline_status` updater chỉ ghi khi lỗi = 0 — đừng đọc thành
-  "updater không chạy".
+  trong log. Marker `pipeline_status` updater ghi sau MỌI lượt có `--skip-if-done` (từ 14/09): lỗi = 0 ⇒
+  `last_result: success`, còn mã lỗi ⇒ `partial` (`last_success_date` giữ nguyên, nên `--skip-if-done` vẫn chạy lại).
+  `failed_tickers` = tên các mã lượt đó không lấy lại được giá (lỗi, hoặc nguồn trả rỗng nên có thể có tên cả khi
+  `errors` = 0); lượt sạch ghi `[]`. Tin tối danh mục đọc danh sách này để không so mức cắt lỗ với bar dở.
 - ⚠️ HAI MÁY: desktop `PICHU` (task Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) · laptop
   `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11 — `-OnlyNewsAlert`; Claude CLI qua
   `CLAUDE_CODE_OAUTH_TOKEN` trong `.env`; KHÔNG được bật VPN công ty — Anthropic chặn 403).
@@ -146,7 +150,7 @@ mới phải dùng `git fetch origin <nhánh> && git merge origin/<nhánh>`. Ngh
 chạy code cũ → `git log --oneline -1` đối chiếu commit cuối Claude báo.
 
 ## Tin Telegram báo vận hành hỏng (23/12 — `vnstock_ops_alerts.py`)
-Trước đó pipeline dừng, brief trắng hay Claude chết chỉ nằm trong `run_daily.log`. Nay có 4 tin, gửi
+Trước đó pipeline dừng, brief trắng hay Claude chết chỉ nằm trong `run_daily.log`. Nay có 5 tin, gửi
 vào chat mặc định, mỗi tin một công tắc (mục dưới):
 - **Pipeline dừng** (`run.py all`, 🖥️): bước `sync`/`validate`/`test` hỏng ⇒ dừng như cũ (test đỏ dừng
   là quyết định đã chốt), nhưng báo tên bước + lệnh xem log, rồi chạy doctor để badge không giữ màu cũ.
@@ -159,6 +163,25 @@ vào chat mặc định, mỗi tin một công tắc (mục dưới):
   xoá file = lượt sau gửi lại tổng kết đầu tiên.
 - **Probe Claude đầu phát** (🖥️): Claude chết ⇒ báo ngay lúc 18:00; thay token trong `.env` trước bước brief thì
   brief tự dùng token mới. Sửa sau khi brief đã gửi ⇒ `python run.py brief --force` trong tối đó.
+- **Tin danh mục chưa gửi được** (🖥️, cuối `all`, kể cả `--no-sync` và lượt dừng giữa chừng): bước `holdings-note` nổ hoặc
+  Telegram từ chối cả 3 lần ⇒ báo MỖI phiên một lần, không theo luật yên 7 ngày của doctor. Chạy lại:
+  `python run.py holdings-note`. Lượt CÓ sync mà giá phiên vẫn chưa chốt (marker cập nhật bị khoá, nguồn không trả mã
+  nào) ⇒ cũng tin này, kèm lý do và lệnh `python run.py holdings-note --force`; `--no-sync` thì im. Sổ:
+  `_meta/holdings_note_alert.json`. Tắt cùng công tắc `VNSTOCK_HOLDINGS_NOTE`.
+
+Tin danh mục KHÔNG gửi khi giá phiên chưa chốt (bấm 📥 rồi 🧩 giữa ngày): log ghi "chưa chốt" kèm lý do, lượt 18:00 sẽ gửi.
+Nút 📥 không dời marker cập nhật, nên bấm 📥 sau 15:05 rồi 🧩 vẫn phải đợi lượt 18:00; muốn xem ngay thì 🖥️ DESKTOP
+`python run.py holdings-note --force` (tin ghi "giá chưa chốt", tối vẫn có tin chính thức). Ngoại lệ: mọi mã đang giữ đã
+có bar của phiên SAU (sáng thứ Hai chạy bù thứ Sáu) thì phiên trước coi là đã chốt.
+Chỉ vài mã không lấy được giá (`failed_tickers`, hoặc đang trong sổ cách ly lệch cơ sở) ⇒ tin vẫn gửi, mã đó ghi "chưa có
+giá chốt", không tính vào % danh mục và tối đó không có câu "Không mã nào đóng cửa dưới mức cắt lỗ". Bấm 📥 rồi
+`holdings-note --force` không đủ (📥 không dời marker): 🖥️ DESKTOP chạy lại `python run.py sync` rồi mới `--force`, hoặc cứ
+để đó, tin tối mai tự so bù.
+Tối mất tin, file hỏng hay mã chưa có giá thì KHÔNG cần chạy lại từng phiên: mỗi mã có mốc "đã so tới phiên nào", tin kế
+tiếp so bù từ mốc đó, tối đa 5 phiên gần nhất (xa hơn thì tin ghi rõ "chỉ so bù từ phiên …"). Thủng mức hôm nào nói đúng một
+lần, ở nhóm đầu: "SSI đóng cửa 23.90 phiên 29/12, dưới mức cắt lỗ 24.50 (hôm đó chưa có giá)" hoặc "(hôm đó chưa gửi được
+tin)". Không thủng thì một dòng "Đã so bù, không dưới mức cắt lỗ: SSI (phiên 29/12 chưa có giá)". Xoá
+`_meta/holdings_note.json` là mất các mốc này, tin sau không so bù nữa.
 
 Brief trắng (không agent nào viết được) ⇒ vẫn gửi thông báo nhưng KHÔNG đóng dấu phiên, exit 1: chạy lại
 `python run.py brief` là được. Chạy bù sáng ghi `skipped` vào `brief_push.json` để không bị kể là brief mất.
@@ -174,6 +197,7 @@ chỉ ghim tên 2 công tắc (`VNSTOCK_BRIEF_SECTOR_ALPHA`, `VNSTOCK_INDICATOR_
   `VNSTOCK_OHLC_REPAIR`, `VNSTOCK_AUTOHEAL_BUDGET_S`, `VNSTOCK_BASIS_AUTOHEAL` (`0` — hoặc cờ `run.py sync --no-auto-heal` — tắt bước con `basis-heal` của sync: tự chữa sổ cách ly lệch cơ sở bằng `rebase_ticker_history.py --whole-series --apply` rồi nối bar + báo Telegram; mặc định BẬT từ 08/12), `VNSTOCK_BASIS_AUTOHEAL_MAX` (sổ quá N mã ⇒ KHÔNG tự chữa, chỉ réo — nghi nguồn đổi cơ sở hàng loạt; mặc định 30), `VNSTOCK_VN30_DYNAMIC`,
   `VNSTOCK_WSS_HOT_TIER`, `VNSTOCK_BRIEF_WATCH`, `VNSTOCK_NEWS_ALERT[_REVIEW]`,
   `VNSTOCK_OPS_STOP_ALERT` (tin pipeline dừng), `VNSTOCK_OPS_WATCHDOG` (đèn canh 💻), `VNSTOCK_OPS_DOCTOR_ALERT` (doctor sau brief), `VNSTOCK_OPS_CLAUDE_PREFLIGHT` (probe Claude đầu phát) — cả bốn mặc định BẬT, `0` tắt,
+  `VNSTOCK_HOLDINGS_NOTE` (tin tối danh mục, bước `holdings-note`; mặc định BẬT, `0` tắt; doctor nhắc khi đang tắt, cả công tắc này lẫn công tắc kế), `VNSTOCK_EXCHANGE_STATUS` (cờ của Sở qua connector DNSE, bước `exchange-status`; mặc định BẬT nhưng bước đêm chỉ chạy sau khi `run.py exchange-status --probe` đạt một lần trên 🖥️ desktop; `0` tắt và tin tối thôi nhắc tới cờ), `VNSTOCK_MCP_DNSE_SERVER` (tên connector DNSE trên claude.ai, mặc định `claude.ai DNSE MCP`; đặt khi connector đã đổi tên),
   `VNSTOCK_FIXUNITS_FOOTER_PRUNE`, `VNSTOCK_NETBS_WORKERS`, `VNSTOCK_NN_RATE_WAIT_BUDGET_S` (trần giây CHỜ hạn mức của NN ròng trong runner, mặc định 300, `0` không chờ), `VNSTOCK_NN_SCREENER_CACHE` (`0` tắt đệm NN ròng theo ngày `_meta/nn_screener/` — một lượt screener ≈50s), `VNSTOCK_HORIZONS_STEP`, `VNSTOCK_HORIZONS` (brief 3 khung, mặc định BẬT từ 14/10; test ghim `0` làm nền), `VNSTOCK_HORIZON_MACRO`, `VNSTOCK_REGIME_NN_SAME_SESSION`, `VNSTOCK_ALLOC_HORIZON_CAP`, `VNSTOCK_ALLOC_ONE_STEP`, `VNSTOCK_REC_GDKHQ_HOLD`, `VNSTOCK_BRIEF_RISK_TODAY`, `VNSTOCK_BRIEF_SECTOR_ALPHA` (alpha ngành vs VN-Index, mặc định TẮT), `VNSTOCK_INDICATOR_LEGACY` (`1` ⇒ RSI Cutler + EMA200 cũ ở screener/độ rộng/chart; mặc định Wilder + SMA200), `VNSTOCK_BRIEF_FUND_PERIODS`, `VNSTOCK_MCP_ENRICH`, `VNSTOCK_ASSETS[_HOURLY|_MCP|_DEMOTE|_LINKS|_ALERTS]`, `VNSTOCK_BRIEF_ASSETS`, `VNSTOCK_FUTURES_FOREIGN`, `VNSTOCK_BRIEF_FUTURES_FOREIGN`, `VNSTOCK_PIPELINE_MARKER`, `VNSTOCK_KEEP_AWAKE` (`all`/`sync`/`weekend` chặn Windows ngủ do rảnh trong lúc chạy — 05/11 desktop ngủ 18:19→20:58 giữa task Daily, mất brief), `VNSTOCK_SCREENER_STALE_SESSIONS` (screener EOD + Live Scan bỏ mã có bar cuối trễ > N phiên, mặc định 5, `0` tắt), `VNSTOCK_DELISTED_MIN_DAYS` (updater: nguồn báo mã không tồn tại + bar cuối cũ hơn N ngày ⇒ "ngừng giao dịch", không tính lỗi; mặc định 30, `0` = lỗi như cũ), `VNSTOCK_BREADTH_UNIVERSE` (`investable` ⇒ % trên MA200 chỉ tính mã ≥200 phiên + GTGD TB20 ≥1 tỷ + không trễ; mặc định `all`; bật thì ⇄ CẢ HAI máy — `.env` theo máy mà market_overview/horizon_state đi chung Dropbox), `VNSTOCK_BREADTH_DISPLAY` (`investable` ⇒ brief + dashboard IN số tập thanh khoản kèm toàn thị trường; quyết định vẫn `above_ma200_pct`; mặc định `all`), `VNSTOCK_TA_CARD` (thẻ kỹ thuật + guard chữ kỹ thuật trong brief, mặc định TẮT; BẬT ở `.env` 🖥️ desktop từ 05/11 sau replay 20 phiên), `VNSTOCK_LLM_ENGINE`
   + `VNSTOCK_<BƯỚC>_ENGINE` + `VNSTOCK_CLAUDE_CLI_{EXE,MODEL,FALLBACK_MODEL,
   TIMEOUT_S,API_KEY,REPO_CONTEXT}`, `VNSTOCK_CLAUDE_MCP_SETTING_SOURCES` (`--setting-sources` của lượt connector MCP, mặc định `user` từ 13/11 — bản CLI mới với "" thấy 0 connector, `user` gọi được SSI/Finhay ~$0,23/lượt; `empty` = "" cũ · `none` = bỏ cờ; đo bằng `scripts/probe_mcp.py`), `VNSTOCK_LLM_BREAKER`
