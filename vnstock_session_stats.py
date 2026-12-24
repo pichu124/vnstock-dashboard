@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from vnstock_exchange_map import live_indices
+
 _log = logging.getLogger(__name__)
 
 SESSION_STATS_PATH = Path("data_warehouse/_meta/market_session_stats.json")
@@ -258,15 +260,16 @@ def compute_session_stats(target_date: date | None = None) -> dict:
     reconcile_with_price_history() once the price_history batch posts.
     """
     target = target_date or date.today()
+    indices = live_indices(SESSION_INDICES, target)
     result: dict = {}
 
     # Get calibration from recent price_history
-    history_dfs: dict = {idx: _fetch_price_history(idx) for idx in SESSION_INDICES}
+    history_dfs: dict = {idx: _fetch_price_history(idx) for idx in indices}
     calibration = _compute_calibration(history_dfs)
 
     # Fetch intraday for each index
     intraday: dict = {}
-    for idx in SESSION_INDICES:
+    for idx in indices:
         df = _fetch_intraday_volume(idx, target)
         if not df.empty:
             day_df = df[df["time"].dt.date == target].copy()
@@ -276,7 +279,7 @@ def compute_session_stats(target_date: date | None = None) -> dict:
     # Compute per window per index
     for window_name, (_, end_time) in SESSION_WINDOWS.items():
         window_stats: dict = {}
-        for idx in SESSION_INDICES:
+        for idx in indices:
             window_stats[idx] = _compute_window_stats_estimate(
                 intraday.get(idx, pd.DataFrame()),
                 end_time,
@@ -325,6 +328,7 @@ def backfill_session_stats(*, days: int = 60) -> int:
     filled = 0
     for d in sorted(all_dates, reverse=True):
         d_str = d.isoformat()
+        indices = live_indices(SESSION_INDICES, d)
         existing = all_data.get(d_str, {})
         existing_full = existing.get("9h-15h", {})
 
@@ -348,15 +352,15 @@ def backfill_session_stats(*, days: int = 60) -> int:
         # dates because the 1m API only serves ~5 days back).
         def _partial_indexes_needing_work(wn: str) -> list[str]:
             if wn not in existing:
-                return list(SESSION_INDICES)
+                return indices
             w = existing[wn]
             return [
-                idx for idx in SESSION_INDICES
+                idx for idx in indices
                 if w.get(idx, {}).get("vol", 0) == 0
                 and w.get(idx, {}).get("gtgd", 0) == 0
             ]
 
-        indexes_to_update_full = [idx for idx in SESSION_INDICES if _needs_work_full(idx)]
+        indexes_to_update_full = [idx for idx in indices if _needs_work_full(idx)]
         partial_holes: dict = {
             wn: _partial_indexes_needing_work(wn)
             for wn in ("9h-10h", "9h-11h30", "9h-14h")
@@ -462,12 +466,13 @@ def reconcile_with_price_history() -> int:
     upgraded = 0
     for d_str, day in list(all_data.items()):
         full = day.get("9h-15h", {})
-        # Already exact? Skip.
-        if all(full.get(idx, {}).get("status") == "exact" for idx in SESSION_INDICES):
-            continue
         try:
             d = datetime.fromisoformat(d_str).date()
         except Exception:
+            continue
+        # Already exact? Skip.
+        if all(full.get(idx, {}).get("status") == "exact"
+               for idx in live_indices(SESSION_INDICES, d)):
             continue
         new_full = dict(full)
         any_upgrade = False

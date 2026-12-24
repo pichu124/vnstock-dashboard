@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Optional
 
 from vnstock_auth import ensure_api_key, get_api_key
+from vnstock_exchange_map import live_indices
 
 import pandas as pd
 
@@ -636,11 +637,11 @@ class VnStockWSS:
             if full_market:
                 all_stocks = get_all_listed_symbols()
                 self.subscribed.update(all_stocks)
-                self.subscribed.update(INDEX_SYMBOLS)
+                self.subscribed.update(live_indices(INDEX_SYMBOLS))
                 self.subscribed.update(FUTURES_SYMBOLS)
             else:
                 self.subscribed.update(get_vn30_symbols())
-                self.subscribed.update(INDEX_SYMBOLS)
+                self.subscribed.update(live_indices(INDEX_SYMBOLS))
                 self.subscribed.update(FUTURES_SYMBOLS)
         print(f"[vnstock_wss] Subscribed {len(self.subscribed)} symbols")
 
@@ -1226,7 +1227,7 @@ def _health_check():
 
     # ── 3. Required symbols coverage ─────────────────────────────────────
     print(f"\n[3/6] Required symbols coverage")
-    required = set(VN30_SYMBOLS + INDEX_SYMBOLS)
+    required = set(VN30_SYMBOLS + live_indices(INDEX_SYMBOLS))
     present = set()
     for p in all_quotes:
         name = p.stem.replace("quote_", "")

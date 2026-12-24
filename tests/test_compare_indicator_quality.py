@@ -253,7 +253,7 @@ def test_main_prints_quality_and_breadth_diag(cif, tmp_path, capsys):
     for i, tk in enumerate(("FPT", "AAA", "BBB")):
         _write_ticker(wh, tk, _ohlcv(420, seed=10 + i, start="2024-06-03"))
     (wh / "_meta").mkdir()
-    (wh / "_meta" / "exchange_map.json").write_text(json.dumps({"FPT": "HOSE", "AAA": "HNX"}))
+    (wh / "_meta" / "exchange_map.json").write_text(json.dumps({"FPT": "HOSE", "AAA": "UPCOM"}))
     before = sorted(p.relative_to(wh) for p in wh.rglob("*"))
     out = tmp_path / "out.json"
     rc = cif.main(["--warehouse", str(wh), "--days", "30", "--no-presets", "--breadth-diag",

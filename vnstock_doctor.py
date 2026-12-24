@@ -2088,9 +2088,12 @@ def check_gtgd_coverage() -> dict:
     mh = data.get("gtgd_missing_heavy") or []
     dd = data.get("data_date") or "?"
     floor = data.get("gtgd_heavy_min") or 50
+    halted = data.get("gtgd_halted_hnx") or 0
+    hnx = (f" ({halted} mã HNX nghỉ 24–25/12 để chuyển sang HOSE, không phải thiếu dữ liệu)"
+           if halted else "")
     if not mh:
         return _result("gtgd_coverage", name, "ok",
-                       f"phiên {dd}: mọi mã lớn (TB ≥ {float(floor):.0f} tỷ/phiên) đều có bar")
+                       f"phiên {dd}: mọi mã lớn (TB ≥ {float(floor):.0f} tỷ/phiên) đều có bar{hnx}")
     try:
         est = float(data.get("gtgd_missing_est") or 0) or float(
             sum(float(m.get("avg_gtgd") or 0) for m in mh))
@@ -2102,7 +2105,7 @@ def check_gtgd_coverage() -> dict:
     return _result(
         "gtgd_coverage", name, "warn",
         f"phiên {dd} thiếu bar {len(mh)} mã lớn ≈ {est:,.0f} tỷ/phiên: {top}{more} — "
-        "GTGD cả ngày trong brief ước tính THẤP (% so baseline đã loại các mã này)",
+        f"GTGD cả ngày trong brief ước tính THẤP (% so baseline đã loại các mã này){hnx}",
         "mã trong sổ cách ly → chữa rebase (badge Lệch cơ sở); mã đứng im mà KHÔNG "
         "trong sổ (nguồn lỗi / `❌ N lỗi` trong run_daily.log) → python scripts\\rebase_ticker_history.py "
         "--ticker <MÃ> --explain")

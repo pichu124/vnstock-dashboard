@@ -1749,6 +1749,7 @@ def render_session_stats_table(window_name: str, stats_today: dict, history: dic
                 unsafe_allow_html=True)
 
     from datetime import date, datetime
+    from vnstock_exchange_map import live_indices
     today_str = date.today().isoformat()
 
     def _is_trading_day(d: str) -> bool:
@@ -1787,7 +1788,7 @@ def render_session_stats_table(window_name: str, stats_today: dict, history: dic
 
         all_zero = True
         any_data = False
-        for idx in SESSION_INDICES:
+        for idx in live_indices(SESSION_INDICES):
             s = day_stats.get(idx, {})
             if mode == "matched":
                 # Prefer matched-only fields; fall back to total when the
@@ -2757,7 +2758,7 @@ def load_market_overview() -> pd.DataFrame:
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_index_overview(days: int = 90) -> pd.DataFrame:
     """
-    Lấy dữ liệu chỉ số VNINDEX, VN30, HNXINDEX, HNX30 từ API.
+    Lấy dữ liệu chỉ số VNINDEX, VN30 (và HNXINDEX, HNX30 tới 25/12/2026) từ API.
     Trả về DataFrame pivot: mỗi dòng = 1 ngày, cột = index metrics.
     """
     try:
@@ -2766,7 +2767,8 @@ def load_index_overview(days: int = 90) -> pd.DataFrame:
 
         start = (date.today() - timedelta(days=days + 15)).strftime("%Y-%m-%d")
         end = date.today().strftime("%Y-%m-%d")
-        indices = ["VNINDEX", "VN30", "HNXINDEX", "HNX30"]
+        from vnstock_exchange_map import live_indices
+        indices = live_indices(["VNINDEX", "VN30", "HNXINDEX", "HNX30"])
         # GTGD = total_value (VND) của price_history. `close` là ĐIỂM chỉ số nên
         # close × volume không phải giá trị giao dịch. HNX30 không có nguồn ⇒ "—".
         from vnstock_session_stats import _fetch_price_history

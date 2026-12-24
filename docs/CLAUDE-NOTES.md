@@ -7011,6 +7011,21 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🔁 U90. HNX SANG HOSE — nghỉ 24–25/12, giao dịch lại 28/12/2026
+
+299 cổ phiếu HNX đóng cửa phiên cuối 23/12, sang HOSE 28/12 (±7% ngay phiên đầu, tham chiếu = đóng cửa 23/12, vào
+VN-Index luôn). HNX-Index, HNX30 dừng tính. Trái phiếu/đường cong lợi suất HNX KHÔNG liên quan, giữ nguyên.
+
+- Danh sách 299 mã nằm cứng ở `vnstock_exchange_map.HNX_MOVED` (SSI 24/12, Finhay cùng đếm 299): HNX hết niêm yết cổ
+  phiếu nên không đổi nữa, còn nhãn sàn trong kho chỉ cập nhật bằng tay. `load_exchange_map(on=ngày)` trả sàn THEO NGÀY.
+- Hai phiên nghỉ ≠ thiếu dữ liệu: runner ghi `gtgd_halted_hnx` (số mã), loại CẢ 299 mã khỏi baseline `excl_missing` để
+  % so cùng tập mã; mã HOSE thiếu bar thật vẫn vào `gtgd_missing_heavy`. **Đừng rebase mã HNX vì hai phiên này.**
+- Từ 28/12 GTGD tăng một phần vì THÊM MÃ: prompt brief dặn tới 08/01 (`_gtgd_missing_note`).
+- `scan_ticker` đổi biên độ theo ngày từng nến (`exchange_on`). Chỉ số đã dừng lọc bằng `live_indices` ở chỗ VẼ và chỗ
+  ĐĂNG KÝ; các tập "mã nào là chỉ số" (`INDEX_SYMBOLS`, rollup, auth) giữ nguyên, không thì HNXINDEX thành cổ phiếu.
+- Test phải truyền ngày: 4 test đọc nhãn "HNX" theo đồng hồ thật sẽ tự đỏ từ 28/12 (bắt được bằng cách chạy cả bộ với
+  đồng hồ giả 29/12).
+
 # 🔍 U89. RÀ TOÀN APP — 5 người soát, sửa lỗi có tái hiện (23/12)
 
 Mỗi mục dưới đây có script tái hiện rồi mới sửa; test đi kèm nằm cạnh module.

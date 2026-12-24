@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 23/12/2026 — **mục đầu "🔍 23/12": rà toàn app, chờ merge (🖥️ R1, 💻 R2).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 24/12/2026 — **mục đầu "🔁 24/12": HNX sang HOSE, cần merge trước 18:00 (🖥️ H1).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -26,7 +26,17 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 
 # 🔴 CÒN PHẢI LÀM
 
-## 🔍 23/12: rà toàn app, sửa lỗi (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+## 🔁 24/12: HNX sang HOSE (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+
+Cổ phiếu HNX nghỉ 24–25/12, giao dịch lại trên HOSE từ 28/12 (±7%). Không merge thì brief tối 24 và 25/12 sẽ báo nhầm
+"thiếu N mã lớn" và doctor khuyên rebase. **Đừng rebase mã HNX vì hai phiên này.** Chi tiết: `docs/CLAUDE-NOTES.md` U90.
+
+| # | Việc | Máy | Khi nào | Lệnh |
+|---|---|---|---|---|
+| H1 | Merge + test nhanh | 🖥️ DESKTOP | TRƯỚC 18:00 24/12 | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` |
+| H2 | Hỏi công ty chứng khoán: lệnh điều kiện/cắt lỗ của mã HNX có bị huỷ không | ○ | trước 28/12 | — |
+
+## 🔍 23/12: rà toàn app, sửa lỗi (🖥️ ĐÃ MERGE + test xanh 23/12, còn 💻 R2)
 
 Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn SẼ THẤY khác:
 
@@ -36,13 +46,10 @@ Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn
 - **Telegram có thêm 4 loại tin vận hành**: pipeline dừng · thiếu dữ liệu/brief đêm qua (💻 soi) · doctor có mục mới
   hỏng (tin đầu tiên là bản tổng kết) · Claude lỗi lúc 18:00. Tắt từng loại: `docs/VAN-HANH.md`, "Công tắc env".
 
-⏰ **R1 phải xong TRƯỚC 01/01/2027.** Một test cũ trên `main` (`test_market_analyzer`, lưới conflicted copy) tự đỏ từ
-01/01 tới khoảng đầu tháng 4, và pipeline dừng khi test đỏ ⇒ tối nào cũng mất brief. Nhánh này đã sửa.
-
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| R1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | TRƯỚC 01/01/2027, ngoài giờ pipeline | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` (đỏ = dừng, dán lỗi) |
-| R2 | Merge nhánh (cần cho đèn canh + tin giờ) | 💻 LAPTOP | lúc nào cũng được | hai lệnh `git` như R1 |
+| ✅ R1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | xong 23/12 (6,814 passed) | — |
+| R2 | Merge nhánh (cần cho đèn canh + tin giờ) | 💻 LAPTOP | lúc nào cũng được | `git fetch origin main` → `git merge origin/main` |
 | R3 | Soi đêm đầu | 🖥️ DESKTOP | sáng hôm sau R1 | `Select-String -Path run_daily.log -Pattern 'ops-alert','hard failure','no_fill','không khớp' -Encoding UTF8 \| Select-Object -Last 15` |
 | R4 | Muốn chấm lại chiến lược ngay, không chờ đêm | 🖥️ DESKTOP | ngoài giờ pipeline | `python vnstock_train.py --strategy-only --tier both` |
 

@@ -2420,10 +2420,20 @@ _GTGD_COVERAGE_MIN_RATIO = 0.7   # ngày có count < 70% median(count) = thiếu
 def _gtgd_missing_note(ctx: dict) -> str:
     """#18: mã lớn thiếu bar phiên này (cách ly cơ sở/sync lỗi) → prompt nói
     rõ số GTGD là ước tính THẤP và % baseline đã loại các mã đó khỏi cả hai vế
-    (runner ghi `excl_missing`). "" khi không thiếu mã nào."""
+    (runner ghi `excl_missing`). "" khi không thiếu mã nào.
+    Kèm lời dặn quanh đợt HNX chuyển sang HOSE (nghỉ 24–25/12/2026, giao dịch lại 28/12)."""
+    hnx = ""
+    if n := ctx.get("gtgd_halted_hnx"):
+        hnx = (f"\nCổ phiếu HNX nghỉ giao dịch 24–25/12 để chuyển sang HOSE: {n} mã không có giá "
+               "phiên này là ĐÚNG, KHÔNG phải thiếu dữ liệu; % so baseline bên dưới đã tính trên "
+               "cùng tập mã. TUYỆT ĐỐI KHÔNG suy 'thanh khoản cạn' từ việc này.")
+    elif "2026-12-28" <= str(ctx.get("date") or "") <= "2027-01-08":
+        hnx = ("\nTừ 28/12 GTGD gồm cả ~300 mã từ HNX chuyển sang HOSE, còn hai phiên 24–25/12 "
+               "không có các mã này → GTGD cao hơn phiên trước/TB có phần do THÊM MÃ, ĐỪNG đọc cả "
+               "phần tăng là dòng tiền vào.")
     mh = ctx.get("gtgd_missing_heavy") or []
     if not mh:
-        return ""
+        return hnx
     names = ", ".join(str(m.get("ticker")) for m in mh[:6]) + (" …" if len(mh) > 6 else "")
     try:
         est = float(ctx.get("gtgd_missing_est") or 0) or float(
@@ -2434,7 +2444,7 @@ def _gtgd_missing_note(ctx: dict) -> str:
             "tỷ/phiên theo TB 22 bar) → số GTGD cả ngày trên là ƯỚC TÍNH THẤP. % so "
             "baseline bên dưới đã LOẠI các mã này khỏi CẢ HAI vế nên vẫn so được. Ngay "
             f"sau số GTGD ghi đúng một lần '(chưa gồm {len(mh)} mã lớn thiếu data)'; "
-            "TUYỆT ĐỐI KHÔNG suy 'dòng tiền rút/thanh khoản cạn' từ phần thiếu này.")
+            "TUYỆT ĐỐI KHÔNG suy 'dòng tiền rút/thanh khoản cạn' từ phần thiếu này." + hnx)
 
 
 def _gtgd_baselines(byd: dict, data_date: str, *, use_excl: bool = False) -> "dict | None":
@@ -2772,8 +2782,11 @@ def collect_context(brief_type: str = "morning", auto_refresh: bool = False) -> 
                     # (`excl_missing`, chỉ hợp lệ khi brief nói về đúng phiên
                     # runner kê thiếu) + kê tên cho prompt/guard/doctor.
                     _missing_heavy = data.get("gtgd_missing_heavy") or []
-                    _use_excl = bool(_missing_heavy) and data.get("data_date") == _data_date_str
+                    _halted_hnx = int(data.get("gtgd_halted_hnx") or 0)
+                    _use_excl = (bool(_missing_heavy or _halted_hnx)
+                                 and data.get("data_date") == _data_date_str)
                     if _use_excl:
+                        ctx["gtgd_halted_hnx"] = _halted_hnx
                         ctx["gtgd_missing_heavy"] = _missing_heavy
                         ctx["gtgd_missing_est"] = data.get("gtgd_missing_est") or 0.0
                     _cmp = _gtgd_baselines(_byd, _data_date_str, use_excl=_use_excl)

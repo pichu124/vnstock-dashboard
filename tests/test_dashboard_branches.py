@@ -1733,7 +1733,7 @@ def test_market_data_tier2_is_the_runner_overview_and_writes_nothing(tmp_path, m
 def test_index_table_gtgd_is_real_traded_value_or_missing(monkeypatch):
     """`close` của chỉ số là ĐIỂM: 1,700 × 800 triệu cp / 1e9 = 1,360 "tỷ" trong khi
     phiên thật ~25 nghìn tỷ. GTGD phải là `total_value` (VND) của price_history quy
-    về tỷ; ngày/chỉ số không có nguồn (HNX30, phiên chưa có batch EOD) ⇒ NaN ("—")."""
+    về tỷ; ngày/chỉ số không có nguồn (ở đây VN30, phiên chưa có batch EOD) ⇒ NaN ("—")."""
     import vnstock_session_stats as vss
 
     days = pd.bdate_range(end="2026-10-16", periods=3)
@@ -1754,8 +1754,7 @@ def test_index_table_gtgd_is_real_traded_value_or_missing(monkeypatch):
     assert out.loc[days[0], "VNINDEX_gtgd"] == pytest.approx(25_000.0)
     assert out.loc[days[1], "VNINDEX_gtgd"] == pytest.approx(26_500.4)
     assert pd.isna(out.loc[days[2], "VNINDEX_gtgd"])        # chưa có batch EOD
-    for idx in ("VN30", "HNXINDEX", "HNX30"):
-        assert out[f"{idx}_gtgd"].isna().all(), idx
+    assert out["VN30_gtgd"].isna().all()
     assert out.loc[days[2], "VNINDEX"] == 1690.0             # cột khác giữ nguyên
 
 

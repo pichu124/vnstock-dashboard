@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dashboard import ui as _ui
 from dashboard.theme import TOKENS as _T, pct_color as _pct_color, price_color as _price_color
+from vnstock_exchange_map import live_indices, load_exchange_map
 
 # Lưu alert lỗi bấy nhiêu lần LIÊN TIẾP ⇒ `_alert_checker` ngừng gửi Telegram (không lưu
 # được dấu "đã bắn" thì 10s sau lại gửi lặp) tới khi lưu lại được.
@@ -98,7 +99,7 @@ def render_analysis_tab() -> None:
                 _ticker_options.append(_ft)
                 _ticker_labels[_ft] = f"{_ft} — Hợp đồng tương lai VN30"
         # Thêm index
-        for _ix in INDEX_SYMBOLS:
+        for _ix in live_indices(INDEX_SYMBOLS):
             if _ix not in _ticker_labels:
                 _ticker_options.append(_ix)
                 _ticker_labels[_ix] = f"{_ix} — Chỉ số"
@@ -337,7 +338,6 @@ def render_analysis_tab() -> None:
     industry     = company_info.get("industry", "")
     summary      = company_info.get("business_summary", "")
 
-    from vnstock_exchange_map import load_exchange_map
     exchange = st.cache_data(ttl=600, show_spinner=False)(load_exchange_map)().get(ticker, "")
 
     col_h1, col_h2 = st.columns([5, 1])

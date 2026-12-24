@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -60,7 +61,7 @@ def test_load_exchange_map_reads_json(tmp_path):
     (meta / "exchange_map.json").write_text(json.dumps({
         "VCB": "HOSE", "SHB": "HNX", "OIL": "UPCOM", "BAD": "unknown"
     }))
-    m = load_exchange_map(tmp_path)
+    m = load_exchange_map(tmp_path, on=date(2026, 12, 23))      # từ 28/12/2026 "HNX" = HOSE
     assert m["VCB"] == "HOSE"
     assert m["SHB"] == "HNX"
     assert m["OIL"] == "UPCOM"
@@ -77,7 +78,7 @@ def test_load_exchange_map_classifier_overrides_json(tmp_path):
         "ticker": ["VCB", "SHB"],
         "exchange": ["HNX", "HNX"],
     }).to_parquet(meta / "industry_classification.parquet", index=False)
-    m = load_exchange_map(tmp_path)
+    m = load_exchange_map(tmp_path, on=date(2026, 12, 23))
     assert m["VCB"] == "HNX"
     assert m["SHB"] == "HNX"
 

@@ -30,6 +30,7 @@ import argparse
 import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 
 
@@ -38,13 +39,75 @@ META_SUBDIR = "_meta"
 MAP_FILE = "exchange_map.json"
 EXCHANGES = ("HOSE", "HNX", "UPCOM")
 
+# ── HNX → HOSE ───────────────────────────────────────────────────────────────
+# Cổ phiếu niêm yết HNX giao dịch phiên cuối 23/12/2026, nghỉ 24–25/12, sang HOSE từ 28/12: biên độ
+# ±7% ngay phiên đầu, giá tham chiếu = đóng cửa 23/12; HNX-Index và HNX30 dừng tính. HNX không còn
+# niêm yết cổ phiếu nên danh sách này không đổi nữa. Lấy 24/12/2026 từ SSI (299 mã); Finhay cũng
+# đếm 299, 50 mã đầu trùng khớp. Dùng danh sách thay cho nhãn sàn trong kho vì nhãn chỉ cập nhật
+# bằng tay (`run.py refresh-metadata`) và nguồn sẽ đổi hết sang HOSE.
+HNX_HALT_FROM = date(2026, 12, 24)
+HNX_MOVE_DATE = date(2026, 12, 28)
+HNX_MOVED = frozenset("""
+ADC ALT AMC AME AMV API APS ARM ATS BAB BAX BBS BCC BCF BED BKC BNA BPC BTS BTW BVS BXH C69 CAG CAN
+CAP CAR CCR CDN CEO CET CIA CJC CKV CLH CLM CMC CMS CPC CSC CST CTB CTP CTT CX8 D11 DAD DAE DC2 DHP
+DHT DIH DL1 DNC DNP DP3 DS3 DST DTD DTG DTK DVM DXP EBS ECI EID EVS FID GDW GIC GKM GLT GMA GMX HAD
+HAT HBS HCC HCT HDA HEV HGM HHC HJS HKT HLC HLD HMH HMR HOM HTC HUT HVT ICG IDC IDJ IDV INC INN IPA
+ITQ IVS KDM KHS KKC KMT KSD KSF KST KSV KTS L14 L18 L40 LAS LBE LCD LDP LHC LIG MAC MAS MBG MBS MCC
+MCF MCO MDC MED MEL MIC MKV MST MVB NAG NAP NBC NBP NBW NDN NDX NET NFC NHC NRC NSH NST NTH NTP NVB
+OCH ONE PBP PCE PCH PCT PDB PEN PGN PGS PGT PHN PIA PIC PJC PLC PMB PMC PMP PMS POT PPE PPP PPS PPT
+PPY PRC PRE PSC PSD PSE PSI PSW PTD PTI PTS PTX PV2 PVB PVC PVG PVI PVS QHD QST QTC RCL S55 S99 SAF
+SCG SCI SD5 SD9 SDC SDG SDN SDU SEB SED SFN SGC SGD SGH SHE SHN SHS SJ1 SJE SLS SMN SMT SPC SRA SSM
+STC STP SVN SZB TA9 TD6 TDT TET TFC THB THD THS THT TIG TJC TKU TMB TMC TMX TNG TOT TPP TSB TTC TTH
+TTL TTT TV3 TV4 TVC TVD TXM UNI V12 V21 VBC VC1 VC2 VC3 VC6 VC7 VC9 VCC VCM VCS VDL VE1 VE3 VE4 VFS
+VGP VGS VHE VHL VIF VIG VIT VLA VMC VMS VNC VNF VNR VNT VSA VSM VTC VTH VTJ VTV VTZ WCS WSS X20
+""".split())
+_RETIRED_INDICES = frozenset({"HNX", "HNXINDEX", "HNX30"})
+
+
+def hnx_halted(day: date) -> bool:
+    """True trong lúc cổ phiếu HNX nghỉ chuyển sàn (24–27/12/2026)."""
+    return HNX_HALT_FROM <= day < HNX_MOVE_DATE
+
+
+def exchange_on(exchange: str, day: date) -> str:
+    """Sàn vào ngày `day` của mã mang nhãn `exchange` trước đợt chuyển."""
+    return "HOSE" if exchange == "HNX" and day >= HNX_MOVE_DATE else exchange
+
+
+def live_indices(names, on: "date | None" = None) -> list:
+    """`names` bỏ các chỉ số HNX đã dừng tính (từ 28/12/2026) vào ngày `on` (mặc định hôm nay)."""
+    if (on or date.today()) < HNX_MOVE_DATE:
+        return list(names)
+    return [n for n in names if n not in _RETIRED_INDICES]
+
+
+def hnx_move_note(today: "date | None" = None) -> str:
+    """Dòng báo cho trang Tổng quan quanh ngày chuyển sàn; "" ngoài 24/12/2026–08/01/2027."""
+    today = today or date.today()
+    if hnx_halted(today):
+        return ("Cổ phiếu HNX nghỉ giao dịch 24–25/12 để chuyển sang HOSE, nên không có giá hai phiên "
+                "này là đúng, không phải thiếu dữ liệu. Từ 28/12: biên độ ±7%, giá tham chiếu là "
+                "giá đóng cửa 23/12.")
+    if HNX_MOVE_DATE <= today <= date(2027, 1, 8):
+        return ("Từ 28/12 cổ phiếu HNX giao dịch trên HOSE (biên độ ±7%) và được tính vào VN-Index. "
+                "HNX-Index và HNX30 đã dừng tính nên không còn trong các bảng.")
+    return ""
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Public API
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def load_exchange_map(warehouse: Path = DEFAULT_WAREHOUSE) -> dict[str, str]:
+def load_exchange_map(warehouse: Path = DEFAULT_WAREHOUSE,
+                      on: "date | None" = None) -> dict[str, str]:
+    """{mã: sàn} vào ngày `on` (mặc định hôm nay), dù nhãn trong kho ghi trước hay sau 28/12/2026."""
+    day = on or date.today()
+    return {t: exchange_on("HNX" if ex == "HOSE" and t in HNX_MOVED else ex, day)
+            for t, ex in _labels(warehouse).items()}
+
+
+def _labels(warehouse: Path) -> dict[str, str]:
     """Merge exchange_map.json with the classifier's parquet, latter wins."""
     out: dict[str, str] = {}
 

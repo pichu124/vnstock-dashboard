@@ -28,6 +28,7 @@ warnings.filterwarnings("ignore")
 import sys
 sys.path.insert(0, str(Path(__file__).parent))
 from vnstock_auth import keep_schema_warnings
+from vnstock_exchange_map import HNX_MOVED, hnx_halted
 keep_schema_warnings()      # bảng thế hệ 6 khác thế hệ 5 vẫn phải hiện cảnh báo
 from vnstock_screener import MarketScreener, PRESETS, stale_lag, stale_limit
 from vnstock_indicators import rsi_default, trend_ma
@@ -745,6 +746,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
     # the brief instead looks up gtgd_by_date for ITS effective trading date.
     gtgd_by_date: dict = {}
     _missing: list = []
+    _halted: list = []
     _missing_est = 0.0
     if _gtgd_day_rows:
         _acc: dict = {}
@@ -755,13 +757,19 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         _lastn = sorted(_acc.keys(), reverse=True)[:20]   # ~20 phiên cho TB5/TB20
         # #18: mã lớn thiếu bar phiên mới nhất + tổng từng ngày đã loại chúng
         _latest_d = _max_data_date.date() if _max_data_date is not None else None
-        _missing = heavy_missing(_gtgd_by_ticker, _latest_d)
+        # Mã HNX nghỉ 24–25/12/2026 để chuyển sàn: không phải thiếu dữ liệu, nhưng vẫn loại
+        # khỏi baseline (mọi mã, không riêng mã lớn) để % so trên cùng tập mã.
+        if _latest_d is not None and hnx_halted(_latest_d):
+            _halted = sorted(HNX_MOVED & _gtgd_by_ticker.keys())
+        _missing = heavy_missing({t: v for t, v in _gtgd_by_ticker.items()
+                                  if t not in set(_halted)}, _latest_d)
         _missing_est = round(float(sum(m["avg_gtgd"] for m in _missing)), 1)
+        _out = _missing + [{"ticker": t} for t in _halted]
         _excl = (excl_missing_totals({k: _acc[k][0] for k in _lastn},
-                                     _gtgd_by_ticker, _missing) if _missing else {})
+                                     _gtgd_by_ticker, _out) if _out else {})
         gtgd_by_date = {
             k.isoformat(): {"total": round(_acc[k][0], 1), "count": _acc[k][1],
-                            **({"excl_missing": round(_excl[k], 1)} if _missing else {})}
+                            **({"excl_missing": round(_excl[k], 1)} if _excl else {})}
             for k in _lastn
         }
     _gd, total_gtgd_day, gtgd_ticker_count = _pick_gtgd_session(gtgd_by_date)
@@ -780,6 +788,7 @@ def build_market_overview(warehouse: str = "data_warehouse", *, fetch_nn=None,
         "gtgd_missing_heavy": _missing,
         "gtgd_missing_est": _missing_est,
         "gtgd_heavy_min": _HEAVY_GTGD_TY,
+        "gtgd_halted_hnx": len(_halted),
         "nn_data_date": nn_data_date,   # latest date the foreign-flow feed covers
         # Lượt tải NN có ngày lỗi (nguồn/hạn mức/mạng) ⇒ cột NN 1T/1M của ngành tính THIẾU
         # phiên; tab Tổng quan báo rõ. None = đủ.

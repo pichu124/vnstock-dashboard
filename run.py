@@ -772,6 +772,7 @@ def cmd_test(args) -> int:
             "tests/test_telegram.py",
             "tests/test_events.py",
             "tests/test_gtgd_coverage.py",
+            "tests/test_hnx_move.py",          # HNX sang HOSE 28/12/2026: ngày nghỉ, biên độ, chỉ số dừng
             "tests/test_brief_pack.py",
             "tests/test_claude_cli.py",
             "tests/test_probe_mcp.py",        # claude -p có gọi được MCP SSI/TCBS/Finhay (U78)

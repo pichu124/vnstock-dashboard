@@ -36,6 +36,7 @@ from __future__ import annotations
 from dashboard.theme import (
     PLOTLY_BG as _PLOTLY_BG, TOKENS as _T, pct_color as _pct_color, rgba as _rgba,
 )
+from vnstock_exchange_map import hnx_move_note, live_indices
 
 # regime → token màu (tăng mạnh · tăng · đi ngang = vàng tham chiếu · giảm · giảm mạnh)
 _REGIME_TOKEN = {"bull": "up", "bullish": "up_soft", "sideways": "ref",
@@ -222,6 +223,9 @@ def render_market_tab() -> None:
     _ui.page_header("Tổng quan thị trường", "Chỉ số · độ rộng · ngành · brief AI")
 
     # Data staleness badges — cảnh báo khi cache cũ
+    if _note := hnx_move_note():
+        st.info(_note)
+
     try:
         from vnstock_freshness import render_freshness_row
         render_freshness_row([
@@ -270,7 +274,7 @@ def render_market_tab() -> None:
 
             # Live Index quotes
             _idx_row = ""
-            for _ix in INDEX_SYMBOLS[:4]:
+            for _ix in live_indices(INDEX_SYMBOLS[:4]):
                 _iq = load_live_quote(_ix)
                 if _iq and float(_iq.get("price", 0)) > 0:
                     _ip = float(_iq["price"])
@@ -407,7 +411,7 @@ def render_market_tab() -> None:
     if not idx_df.empty:
         _idx_rows = idx_df.head(20)
         _ui.section(f"Diễn biến chỉ số thị trường ({len(_idx_rows)} phiên)")
-        _indices = ["VNINDEX", "VN30", "HNXINDEX", "HNX30"]
+        _indices = live_indices(["VNINDEX", "VN30", "HNXINDEX", "HNX30"])
         _idx_avail = [i for i in _indices if i in idx_df.columns]
 
         # Tính min/max GTGD toàn bảng cho data bar scale

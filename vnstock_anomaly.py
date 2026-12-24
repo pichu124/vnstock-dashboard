@@ -50,6 +50,8 @@ from typing import Iterable
 
 import pandas as pd
 
+from vnstock_exchange_map import exchange_on
+
 
 DEFAULT_WAREHOUSE = Path("data_warehouse")
 PRICES_SUBDIR = "prices"
@@ -148,10 +150,10 @@ def _count_by(items: list[Anomaly], attr: str) -> dict[str, int]:
 
 
 def _load_exchange_map(warehouse: Path) -> dict[str, str]:
-    """Return {ticker: exchange}. Merges exchange_map.json + classifier parquet."""
+    """{mã: sàn TRƯỚC đợt HNX → HOSE}; `scan_ticker` tự đổi biên độ theo ngày từng nến."""
     try:
-        from vnstock_exchange_map import load_exchange_map as _load
-        return _load(warehouse)
+        from vnstock_exchange_map import HNX_HALT_FROM, load_exchange_map as _load
+        return _load(warehouse, on=HNX_HALT_FROM)
     except Exception:
         return {}
 
@@ -214,7 +216,7 @@ def scan_ticker(
                 cash_ex.add(d)  # any ex-date dampens zero-vol-move too
 
     out: list[Anomaly] = []
-    band = BAND_PCT.get(exchange, BAND_PCT["_UNKNOWN"]) + BAND_TOLERANCE_PCT
+    listed = exchange
 
     # Compute derived columns once
     df["prev_close"] = df["close"].shift(1)
@@ -241,6 +243,8 @@ def scan_ticker(
         gap = row.get("gap_days")
         ts_norm = row["time"].normalize()
         ts = str(row["time"].date())
+        exchange = exchange_on(listed, row["time"].date())      # HNX → HOSE từ 28/12/2026
+        band = BAND_PCT.get(exchange, BAND_PCT["_UNKNOWN"]) + BAND_TOLERANCE_PCT
 
         on_cash_ex = ts_norm in cash_ex
         on_split_ex = ts_norm in split_ex
