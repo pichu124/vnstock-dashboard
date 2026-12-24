@@ -50,6 +50,8 @@ AHEAD_DAYS = 7
 SAME_STOP = 0.002           # kho rebase xong mức có thể lệch vài đồng vì làm tròn, không phải mức mới
 SEND_TRIES = 3
 SEND_PAUSE_S = 5
+_NO_BASELINE = ("Không đọc được kết quả tối trước nên tối nay không so được cờ của Sở với hôm trước, không so bù được "
+                "mức cắt lỗ các phiên trước, và có thể nhắc lại việc đã báo.")
 _GROUPS = (("decide", "Cần quyết định"), ("changed", "Vừa đổi"), ("ahead", "Sắp tới"), ("info", ""))
 
 
@@ -221,16 +223,18 @@ def _stop_on(ctx: _Ctx, ticker: str, plan: dict, d: date) -> "dict | str | None"
     unsure, vnd = ctx.unsure.get(ticker) == d, round(q["close"] * 1000)
     if vnd >= stop:
         return ("chưa có giá chốt" if unsure
-                else "chưa rõ mức nào đúng" if eff["review"] and vnd < eff["original"] else {})
+                else "chưa rõ mức nào đúng" if eff["review"] and vnd < eff["original"]
+                else "là ngày đặt mức, app không còn giữ mức trước đó nếu có" if d == set_on else {})
     if unsure:                      # đã báo thì coi là đã so, mai có giá chốt không báo lại lần nữa
         notes.append("giá phiên đó có thể chưa chốt")
     return {"ticker": ticker, "note": "; ".join(filter(None, notes)), "reason": f"hôm đó {_why_late(ctx, d)}",
             "text": f"đóng cửa {h.price_text(vnd)} phiên {d:%d/%m}, dưới mức cắt lỗ {h.price_text(stop)}"}
 
 
-def _catch_up(ctx: _Ctx, plans: dict, tickers: list, compared: set) -> "tuple[dict, list, dict]":
-    """So bù từng mã từ sau mốc của nó: ({mã: dòng thủng mức ở phiên gần nhất}, [dòng thông tin], mốc mới).
-    Phiên chưa so được chỉ kể khi mốc đã vượt qua nó; còn chờ giá thì tối nay đã có dòng "Chưa so được"."""
+def _catch_up(ctx: _Ctx, plans: dict, tickers: list, compared: set) -> "tuple[dict, list, list, dict]":
+    """So bù từng mã từ sau mốc của nó: ({mã: dòng thủng mức ở phiên gần nhất}, [dòng "Chưa so bù được"],
+    [dòng "Đã so bù"], mốc mới). Phiên chưa so được chỉ kể khi mốc đã vượt qua nó; còn chờ giá thì tối nay đã
+    có dòng "Chưa so được"."""
     old = ctx.state["checked"]
     marks = {t: h._day(old.get(t) or old["*"]) for t in tickers}
     days = _sessions_after(ctx, min(marks.values(), default=ctx.session))
@@ -258,10 +262,13 @@ def _catch_up(ctx: _Ctx, plans: dict, tickers: list, compared: set) -> "tuple[di
                 blind.setdefault((t, r), []).append(d)
             elif r == {} and not below:
                 clean.setdefault((t, _why_late(ctx, d)), []).append(d)
-    info = [f"{head}: {_grouped([(t, f'phiên {h._dm(ds)} {why}') for (t, why), ds in found.items()])}."
-            for head, found in (("Chưa so bù được mức cắt lỗ", blind),
-                                ("Đã so bù, không dưới mức cắt lỗ", clean)) if found]
-    return late, info, {"*": ctx.session.isoformat(), **{t: d.isoformat() for t, d in marks.items()}}
+
+    def told(head: str, found: dict) -> list:
+        items = [(t, f"phiên {h._dm(ds)} {why}") for (t, why), ds in found.items()]
+        return [f"{head}: {_grouped(items)}."] if found else []
+
+    return (late, told("Chưa so bù được mức cắt lỗ", blind), told("Đã so bù, không dưới mức cắt lỗ", clean),
+            {"*": ctx.session.isoformat(), **{t: d.isoformat() for t, d in marks.items()}})
 
 
 def _stop_lines(ctx: _Ctx) -> dict:
@@ -298,12 +305,12 @@ def _stop_lines(ctx: _Ctx) -> dict:
 
     below = sorted(rows.get("below", []), key=lambda r: r["close"] / r["stop"])
     has_stop = [t for t in ctx.quotes if (plans.get(t) or {}).get("stop") and t not in dict(no_stop)]
-    late, info, marks = {}, [], ctx.mark["checked"]
+    late, gaps, info, marks = {}, [], [], ctx.mark["checked"]
     try:
-        late, info, marks = _catch_up(ctx, plans, has_stop, compared)
+        late, gaps, info, marks = _catch_up(ctx, plans, has_stop, compared)
     except Exception as e:                              # noqa: BLE001 — chuyện hôm trước không che tối nay
         traceback.print_exc()
-        info = [f"Chưa so bù được mức cắt lỗ các phiên trước (code lỗi {type(e).__name__})."]
+        gaps = [f"Chưa so bù được mức cắt lỗ các phiên trước (code lỗi {type(e).__name__})."]
     # Mã tối nay vẫn dưới mức thì chỉ nói tối nay. Các phiên so bù dùng chung chỗ, nhóm đầu không dài thêm.
     breaches = below + [r for t, r in late.items() if t not in {b["ticker"] for b in below}]
     full = breaches if len(breaches) <= MAX_BELOW else breaches[:MAX_BELOW - 1]
@@ -314,8 +321,10 @@ def _stop_lines(ctx: _Ctx) -> dict:
     for r in rows.get("no_bar_stop", []):
         r["text"] = _why_no_bar(ctx, r["ticker"])
         if ctx.unsure.get(r["ticker"]) == ctx.session:      # 📥 không dời marker nên --force vẫn thấy mã lỗi
-            r["text"] += f', {machine_label()} chạy lại "python run.py sync" hoặc chờ tối mai'
+            r["text"] += (f', {machine_label()} chạy lại "python run.py sync" rồi "python run.py '
+                          'holdings-note --force", hoặc chờ tối mai')
         ctx.explained.add(r["ticker"])
+    at = len(decide)
     if blind := pairs("no_bar_stop", "unknown") + broken:
         decide.append(f"Chưa so được mức cắt lỗ: {_grouped(blind)}.")
     if none := [(r["ticker"], r["text"] if r["expires"] else "") for r in rows.get("no_order", [])]:
@@ -325,6 +334,9 @@ def _stop_lines(ctx: _Ctx) -> dict:
     if soon := rows.get("expiring"):
         decide.append("Lệnh cắt lỗ sắp hết hạn: "
                       + ", ".join(f"{r['ticker']} {r['expires']:%d/%m}" for r in soon) + ".")
+    clear = bool(compared) and not uncovered and not decide
+    if gaps:            # mốc đã vượt qua các phiên này, bị cắt là mất hẳn. Chung một dòng để nhóm đầu không dài thêm
+        decide[at:at + bool(blind)] = [" ".join(decide[at:at + bool(blind)] + gaps)]
     told = {r["ticker"] for r in full if "days" not in r and r["note"]}     # ghi chú mức tối nay đã in đủ chữ
     moved = _restated(ctx, plans, effs, told)
     review = [(t, eff["note"]) for t, eff in effs.items()
@@ -334,8 +346,7 @@ def _stop_lines(ctx: _Ctx) -> dict:
     if no_stop:
         info.append(f"Chưa đặt mức cắt lỗ: {_named(no_stop)}.")
     ctx.mark["checked"] = marks             # sau cùng: hàm nổ giữa chừng thì chưa dòng nào tới người đọc
-    return {"decide": decide, "changed": list(moved.values()), "info": info,
-            "clear": bool(compared) and not uncovered}
+    return {"decide": decide, "changed": list(moved.values()), "info": info, "clear": clear}
 
 
 def _restated(ctx: _Ctx, plans: dict, effs: dict, explained: set) -> dict:
@@ -364,8 +375,9 @@ def _restated(ctx: _Ctx, plans: dict, effs: dict, explained: set) -> dict:
 
 def _quantity_lines(ctx: _Ctx) -> dict:
     """Thưởng, cổ tức cổ phiếu, chia tách: giá chia ngay, số lượng trong danh mục còn là số cũ. Nhớ mã đó
-    (`grown`) để `_limit_lines` tính cả phần mới, tới khi các lô mua TRƯỚC ngày GDKHQ tăng số lượng: mua
-    thêm từ ngày đó hay bán bớt không phải là sửa số lượng. Nhắc sửa một lần."""
+    (`grown`) để `_limit_lines` tính cả phần mới, tới khi các lô mua TRƯỚC ngày GDKHQ tăng số lượng, hoặc có
+    lô từ ngày đó trở đi đúng bằng số cổ phiếu được chia: mua thêm số khác hay bán bớt không phải là sửa số
+    lượng. Nhắc sửa một lần."""
     def older(ticker: str, day: date) -> float:
         return sum(p.get("quantity") or 0 for p in h.lots_of(ctx.positions, ticker)
                    if str(p.get("buy_date") or "")[:10] < day.isoformat())
@@ -384,12 +396,17 @@ def _quantity_lines(ctx: _Ctx) -> dict:
                 kept = ctx.grown[t][2] if t in ctx.grown else 0
                 ctx.grown[t] = [ex.isoformat(), n, round((1 + kept) * (1 + ratio) - 1, 6)]
                 remind.add(t)
+    for t, (ex, n, ratio) in list(ctx.grown.items()):       # ± 1: phần lẻ cổ phiếu, mỗi nơi làm tròn một kiểu
+        if any(str(p.get("buy_date") or "") >= ex and abs((p.get("quantity") or 0) - n * ratio) <= 1
+               for p in h.lots_of(ctx.positions, t)):
+            del ctx.grown[t]
     ctx.mark.update(qty=qty, qty_at=ctx.session.isoformat(), grown=ctx.grown, remind=[])
     names = [t for t in ctx.grown if t in remind]
     if not names:
         return {}
     line = (f"Số lượng {', '.join(names)} có thể cần cập nhật vì có chia thêm cổ phiếu ngày "
-            f"{h._dm({h._day(ctx.grown[t][0]) for t in names})}. Trong lúc chờ, tỉ trọng tính cả phần mới.")
+            f"{h._dm({h._day(ctx.grown[t][0]) for t in names})}: ở trang Danh mục, xoá vị thế cũ rồi thêm lại với số "
+            "lượng và giá mua sau khi chia, giữ nguyên ngày mua cũ. Trong lúc chờ, tỉ trọng tính cả phần mới.")
     ctx.undo.append((line, partial(ctx.mark.update, remind=names)))
     return {"info": [line]}
 
@@ -537,9 +554,6 @@ def _file_lines(ctx: _Ctx) -> dict:
     if copies := h.conflicted_copies(ctx.warehouse):
         info.append("Hai máy cùng ghi file danh mục, Dropbox để lại bản trùng trong _meta: "
                     f"{', '.join(_short(c, 90) for c in copies)}.")
-    if ctx.state.get("unreadable"):
-        info.append("Không đọc được kết quả tối trước nên tối nay không so được cờ của Sở với hôm trước, "
-                    "không so bù được mức cắt lỗ các phiên trước, và có thể nhắc lại việc đã báo.")
     return {"info": info}
 
 
@@ -566,7 +580,7 @@ def gather(ctx: _Ctx) -> dict:
         clear |= part.pop("clear", False)
         for key, lines in part.items():
             out[key] += lines
-    out["all_clear"] = clear and ctx.final and not out["decide"]
+    out["all_clear"] = clear and ctx.final
     return out
 
 
@@ -577,6 +591,8 @@ def compose(ctx: _Ctx) -> str:
     except Exception:                                   # noqa: BLE001 — mất % còn hơn mất mức cắt lỗ
         traceback.print_exc()
         lines = [f"<b>Danh mục chưa tính được</b> ({_session_text(ctx)})"]
+    if ctx.state.get("unreadable"):         # tiêu đề không bao giờ bị cắt; tối mai không còn dấu vết để nói
+        lines[0] += f". {_NO_BASELINE}"
     if groups["all_clear"]:
         lines.append("Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt.")
     for key, title in _GROUPS:
@@ -614,6 +630,16 @@ def _load_state(path: Path) -> dict:
         except OSError as e2:
             print(f"[holdings-note] ⚠ không chép được bản hỏng: {e2}")
         return {**empty, "unreadable": "khoá" if isinstance(e, OSError) else "hỏng"}
+
+
+def _keep_dates(ctx: _Ctx, real: dict) -> dict:
+    """Tối nay file mốc bị khoá lúc đọc, gửi xong mới đọc lại được (`real` = `checked` trong file): mã còn phiên
+    chưa so trước tối nay thì đứng yên ở mốc trong file, tối sau so bù."""
+    new, dates = ctx.mark["checked"], {}
+    for t in {**real, **new}:
+        old = real.get(t) or real["*"]
+        dates[t] = old if _sessions_after(ctx, h._day(old)) else max(old, new.get(t) or new["*"])
+    return dates
 
 
 def _deliver(text: str, send, sleep) -> None:
@@ -706,15 +732,16 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
     quotes.update({t: h.quote(t, warehouse, before) for t, d in unsure.items() if d == session})
     mark = {k: state[k] for k in ("checked", "basis", "checks", "flags", "flags_failed", "stops",
                                   "qty", "qty_at", "grown", "remind")}
+    ctx = _Ctx(warehouse, session, positions, lots, quotes, state, mark, final=final, unsure=unsure)
     if trouble:
+        lost = f"{_NO_BASELINE} " if state.get("unreadable") else ""
         text = (f"<b>Không đọc được file danh mục, chưa kiểm mức cắt lỗ</b> (phiên {session:%d/%m}, "
-                f"{trouble}). Mở lại được trang Danh mục rồi thì gửi lại tin này, {machine_label()}: "
+                f"{trouble}). {lost}Mở lại được trang Danh mục rồi thì gửi lại tin này, {machine_label()}: "
                 "python run.py holdings-note --force")
     else:
         if not dry_run:
             _refresh_events()
-        text = compose(_Ctx(warehouse, session, positions, lots, quotes, state, mark, final=final,
-                            unsure=unsure))
+        text = compose(ctx)
     if dry_run:
         print(text)
         return "dry_run"
@@ -723,6 +750,14 @@ def run(warehouse, session: date, now: datetime, *, dry_run: bool = False, force
     if not final:
         print("[holdings-note] giá chưa chốt nên không ghi dấu, lượt tối vẫn gửi tin của phiên này")
         return "sent"
+    if state.get("unreadable") == "khoá":       # nền thật còn trong file: giữ nguyên, chỉ thêm dấu tối nay
+        real = _load_state(path)
+        if real.get("unreadable") == "khoá":
+            print(f"[holdings-note] ⚠ đã gửi nhưng {STATE_NAME} vẫn bị khoá nên để yên file: chạy lại sẽ gửi trùng")
+            return "sent_unmarked"
+        if real["close"] or real["checked"]:
+            real["checked"].setdefault("*", real["close"] or before.isoformat())
+            mark = {**{k: real[k] for k in mark}, "checked": _keep_dates(ctx, real["checked"])}
     try:
         write_json_atomic({"close": day, "sent_at": now.isoformat(timespec="seconds"),
                            "machine": get_hostname(), **mark}, path)

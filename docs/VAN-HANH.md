@@ -180,8 +180,13 @@ giá chốt", không tính vào % danh mục và tối đó không có câu "Kh�
 Tối mất tin, file hỏng hay mã chưa có giá thì KHÔNG cần chạy lại từng phiên: mỗi mã có mốc "đã so tới phiên nào", tin kế
 tiếp so bù từ mốc đó, tối đa 5 phiên gần nhất (xa hơn thì tin ghi rõ "chỉ so bù từ phiên …"). Thủng mức hôm nào nói đúng một
 lần, ở nhóm đầu: "SSI đóng cửa 23.90 phiên 29/12, dưới mức cắt lỗ 24.50 (hôm đó chưa có giá)" hoặc "(hôm đó chưa gửi được
-tin)". Không thủng thì một dòng "Đã so bù, không dưới mức cắt lỗ: SSI (phiên 29/12 chưa có giá)". Xoá
-`_meta/holdings_note.json` là mất các mốc này, tin sau không so bù nữa.
+tin)". Không thủng thì một dòng "Đã so bù, không dưới mức cắt lỗ: SSI (phiên 29/12 chưa có giá)". Phiên không so được nữa
+(quá xa, trước hoặc đúng ngày đặt mức, hôm đó không có giá) thì nhóm đầu ghi "Chưa so bù được mức cắt lỗ: …", một lần. Xoá
+`_meta/holdings_note.json` là mất các mốc này, tin sau không so bù nữa. File đó hỏng hoặc bị khoá lúc đọc thì dòng tiêu đề
+của tin nói rõ; nếu chỉ bị khoá thì mốc cũ còn nguyên, tin tối sau so bù như thường (có thể nhắc lại việc vừa báo).
+Mã được chia thêm cổ phiếu: ở trang Danh mục, xoá vị thế cũ rồi thêm lại với số lượng và giá mua sau khi chia, giữ nguyên
+ngày mua cũ (kế hoạch cắt lỗ vẫn còn). Thêm riêng một lô đúng bằng số cổ phiếu mới, ngày mua từ ngày không hưởng quyền trở
+đi, thì app cũng coi là đã sửa.
 
 Brief trắng (không agent nào viết được) ⇒ vẫn gửi thông báo nhưng KHÔNG đóng dấu phiên, exit 1: chạy lại
 `python run.py brief` là được. Chạy bù sáng ghi `skipped` vào `brief_push.json` để không bị kể là brief mất.

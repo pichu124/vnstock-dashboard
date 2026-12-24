@@ -29,6 +29,7 @@ from vnstock_basis_guard import TOL, read_pending
 from vnstock_corp_ratio import adjusted_price, combine, event_kind, without_repeats
 from vnstock_exchange_map import HNX_MOVE_DATE, HNX_MOVED, hnx_halted
 from vnstock_parquet_io import write_json_atomic
+from vnstock_rollup import failed_tickers, prices_final
 from vnstock_sectors import get_sector
 
 SELL_REASONS = ("cắt lỗ", "chốt lời", "cần tiền", "đổi mã", "khác")
@@ -336,8 +337,12 @@ def plan_anchor(ticker: str, warehouse, set_on: date) -> "dict | None":
     """Bar cuối TRƯỚC `set_on` (bar của chính hôm đó có thể dở dang) để sau này đo kho có đổi
     cơ sở không. None khi không có bar, hoặc có sự kiện quyền chen giữa bar đó và `set_on`:
     người dùng gõ mức theo giá SAU điều chỉnh, neo vào giá trước đó sẽ quy đổi nhầm. Bar cuối đã
-    cũ, mã đang bị cách ly hay không đọc được sổ cách ly: cũng vậy, chỉ là chưa ai biết ngày quyền."""
-    bars = [b for b in _bars(ticker, warehouse) if b[0] < set_on]
+    cũ, mã đang bị cách ly hay không đọc được sổ cách ly: cũng vậy, chỉ là chưa ai biết ngày quyền.
+    Bar cuối kho có thể còn là giá giữa phiên của nút 📥 (tối đó máy tắt, nguồn lỗi) thì lấy bar trước nó."""
+    bars = _bars(ticker, warehouse)
+    if bars and (not prices_final(warehouse, bars[-1][0]) or ticker.upper() in failed_tickers(warehouse)):
+        bars.pop()
+    bars = [b for b in bars if b[0] < set_on]
     if not bars or (set_on - bars[-1][0]).days > ANCHOR_MAX_AGE_DAYS:
         return None
     quarantined, unreadable = read_pending(Path(warehouse))

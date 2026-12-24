@@ -499,7 +499,8 @@ def test_a_held_ticker_the_updater_could_not_fetch_is_not_compared(tmp_path, int
     status, lines = _night(tmp_path, session=D29, now=AT29)
     assert status == "sent" and lines[0].startswith("<b>Danh mục +1.0%") and "chưa gồm SSI" in lines[0]
     assert lines[1] == ("<b>Cần quyết định</b>: Chưa so được mức cắt lỗ: SSI (chưa có giá chốt, 🖥️ DESKTOP chạy "
-                        "lại \"python run.py sync\" hoặc chờ tối mai).")
+                        "lại \"python run.py sync\" rồi \"python run.py holdings-note --force\", hoặc chờ tối "
+                        "mai).")
     assert QUIET not in lines and f"{intraday:.2f}" not in "\n".join(lines)
 
 
@@ -633,15 +634,16 @@ def test_what_could_not_be_compared_in_a_missed_session_is_not_called_clean(tmp_
     lots = [_lot("SSI"), _lot("MBS"), _lot("FPT")]
     plans = {"SSI": _plan(), "MBS": _plan(), "FPT": _plan(80_000.0, set_on="2026-12-25")}
     lines = _gap(tmp_path, lots=lots, plans=plans, d23=25.0, d24=24.9, d25=25.2)
-    assert "Chưa so được mức cắt lỗ: MBS (nghỉ giao dịch 24–25/12 để sang HOSE)." in lines[1]
-    assert [x for x in lines if "so bù" in x] == [
+    assert lines[1:] == [
+        "<b>Cần quyết định</b>: Chưa so được mức cắt lỗ: MBS (nghỉ giao dịch 24–25/12 để sang HOSE). "
         "Chưa so bù được mức cắt lỗ: FPT (phiên 24/12 là trước ngày đặt mức).",
         "Đã so bù, không dưới mức cắt lỗ: SSI (phiên 24/12 chưa gửi được tin)."]
     _series(tmp_path, "MBS", d23=30.0, d28=30.0)                           # có giá lại: nói rõ hai phiên không so được
     for t in ("SSI", "FPT"):
         _series(tmp_path, t, d24=100.0, d25=100.0, d28=100.0)
     assert [x for x in _night(tmp_path, session=date(2026, 12, 28))[1] if "so bù" in x] == [
-        "Chưa so bù được mức cắt lỗ: MBS (phiên 24/12, 25/12 nghỉ giao dịch 24–25/12 để sang HOSE)."]
+        "<b>Cần quyết định</b>: Chưa so bù được mức cắt lỗ: MBS (phiên 24/12, 25/12 nghỉ giao dịch 24–25/12 để "
+        "sang HOSE)."]
 
 
 def test_a_missed_session_uses_the_price_basis_of_that_day(tmp_path):
@@ -678,19 +680,21 @@ def test_a_crash_while_looking_back_does_not_hide_tonights_breach(tmp_path, monk
     monkeypatch.setattr(vnstock_doctor, "_prev_trading_day", lambda d: 1 / 0)
     lines = _gap(tmp_path, d23=25.0, d24=24.0, d25=24.2)
     assert "SSI đóng cửa 24.20, dưới mức cắt lỗ 24.50" in lines[1]
-    assert "Chưa so bù được mức cắt lỗ các phiên trước (code lỗi ZeroDivisionError)." in lines
+    assert "Chưa so bù được mức cắt lỗ các phiên trước (code lỗi ZeroDivisionError)." in lines[2]
 
 
 def test_only_the_last_five_missed_sessions_are_compared(tmp_path):
     bars = {f"d{d}": 25.0 for d in (14, 15, 16, 17, 18, 21, 22, 23, 24, 25)}
     lines = _gap(tmp_path, last="2026-12-14", **{**bars, "d17": 24.0})     # thủng ở phiên quá xa
     assert lines[1:] == [
-        QUIET, "Chưa so bù được mức cắt lỗ: SSI (phiên 17/12 trở về trước đã quá xa, chỉ so bù từ phiên 18/12).",
+        QUIET, "<b>Cần quyết định</b>: Chưa so bù được mức cắt lỗ: SSI (phiên 17/12 trở về trước đã quá xa, chỉ so bù "
+        "từ phiên 18/12).",
         "Đã so bù, không dưới mức cắt lỗ: SSI (phiên 18/12, 21/12, 22/12, 23/12, 24/12 chưa gửi được tin)."]
 
 
 def test_missed_breaches_never_push_a_name_out_of_the_first_group(tmp_path):
-    """Nhóm 1 đầy nhất: 6 mã thủng tối nay, 3 mã thủng phiên chưa gửi tin, đủ bốn dòng gộp."""
+    """Nhóm 1 đầy nhất: 6 mã thủng tối nay, 3 mã thủng phiên chưa gửi tin, đủ bốn dòng gộp, FPT có phiên không
+    so bù được (mốc đã vượt qua phiên đó nên tối nay không nói thì không bao giờ nói)."""
     now_low, then_low = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF"], ["GGG", "HHH", "III"]
     rest = ["MBS", "VCB", "HPG", "FPT"]
     for t in now_low:
@@ -704,8 +708,9 @@ def test_missed_breaches_never_push_a_name_out_of_the_first_group(tmp_path):
             ("VCB", "2026-12-29", "Trả cổ tức bằng tiền mặt, tỷ lệ 5%"))
     names = [*now_low, *then_low, *rest]
     lines = _gap(tmp_path, lots=[*map(_lot, names)], plans={
-        **{t: _plan() for t in names}, "VCB": _plan(order=False), "FPT": _plan(expires="2026-12-26")})
+        **{t: _plan() for t in names}, "VCB": _plan(order=False), "FPT": _plan(expires="2026-12-26", set_on="2026-12-25")})
     assert len(lines) == 10 and lines[-1].startswith("Còn ")
+    assert "Chưa so bù được mức cắt lỗ: FPT (phiên 24/12 là trước ngày đặt mức)." in "\n".join(lines[1:9])
     assert "GGG (24/12), HHH (24/12), III (24/12)" in "\n".join(lines)
     for t in names:
         assert t in "\n".join(lines[1:9])
@@ -770,7 +775,7 @@ def test_pressing_the_price_button_after_a_failed_night_says_what_to_do_next(tmp
     for kw in ({}, {"force": True}):
         assert _night(tmp_path, session=D29, now=AT29, **kw)[1][1] == (
             "<b>Cần quyết định</b>: Chưa so được mức cắt lỗ: SSI (chưa có giá chốt, 🖥️ DESKTOP chạy lại "
-            "\"python run.py sync\" hoặc chờ tối mai).")
+            "\"python run.py sync\" rồi \"python run.py holdings-note --force\", hoặc chờ tối mai).")
     _synced(tmp_path, "2026-12-29")                                        # chạy lại sync rồi gửi lại
     assert "SSI đóng cửa 23.90, dưới mức cắt lỗ 24.50" in _night(tmp_path, session=D29, now=AT29, force=True)[1][1]
 
@@ -827,7 +832,7 @@ def test_a_gap_of_more_than_five_sessions_says_where_the_check_starts(tmp_path):
     _two(tmp_path, **{**bars, "d17": 24.0, "d23": 24.0})
     lines = _dec(tmp_path, 25)
     assert "SSI đóng cửa 24.00 phiên 23/12" in lines[1]
-    assert "Chưa so bù được mức cắt lỗ: SSI (phiên 17/12 trở về trước đã quá xa, chỉ so bù từ phiên 18/12)." in lines
+    assert "Chưa so bù được mức cắt lỗ: SSI (phiên 17/12 trở về trước đã quá xa, chỉ so bù từ phiên 18/12)." in lines[2]
 
 
 def test_a_long_quarantine_does_not_repeat_the_gap_every_evening(tmp_path):
@@ -855,7 +860,8 @@ def test_a_session_without_a_trade_is_named_once_and_not_called_clean(tmp_path):
     _two(tmp_path, d28=25.0)
     _dec(tmp_path, 29)
     _two(tmp_path, d28=25.0, d30=25.0)                                     # 29/12 SSI không khớp lệnh nào
-    assert _dec(tmp_path, 30)[1:] == [QUIET, "Chưa so bù được mức cắt lỗ: SSI (phiên 29/12 không có giá)."]
+    assert _dec(tmp_path, 30)[1:] == [
+        QUIET, "<b>Cần quyết định</b>: Chưa so bù được mức cắt lỗ: SSI (phiên 29/12 không có giá)."]
     _two(tmp_path, d28=25.0, d30=25.0, d31=25.0)
     assert _dec(tmp_path, 31)[1:] == [QUIET]
 
@@ -918,6 +924,55 @@ def test_a_locked_mark_is_not_replaced_before_the_note_is_out(tmp_path, monkeypa
     assert _state(tmp_path) == before
 
 
+def _pending(wh, monkeypatch, reads):
+    """SSI thủng mức 28/12 và 29/12 lúc còn bị cách ly; tối 30/12 đã có giá nhưng `reads` lần đọc file mốc đầu
+    tiên bị khoá. Trả (trạng thái, nội dung file mốc trước tối đó)."""
+    _meta(wh, "holdings_note", {
+        "close": "2026-12-29", "checked": {"*": "2026-12-29", "SSI": "2026-12-25", "FPT": "2026-12-29"},
+        "flags": {"SSI": "Bị cảnh báo"}, "grown": {"FPT": ["2026-12-15", 1000, 0.5]}, "qty_at": "2026-12-29"})
+    _two(wh, d25=25.0, d28=23.9, d29=24.0, d30=25.0, d31=25.0)
+    before, real, calls = _state(wh), Path.read_text, []
+
+    def locked(self, *a, **k):
+        if self.name == "holdings_note.json" and len(calls) < reads:
+            calls.append(1)
+            raise PermissionError("Dropbox đang giữ file")
+        return real(self, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", locked)
+        status, lines = _night(wh, session=date(2026, 12, 30), now=datetime(2026, 12, 30, 19))
+    assert any("Không đọc được kết quả tối trước" in x for x in lines)
+    return status, before
+
+
+PENDING = ("<b>Cần quyết định</b>: SSI đóng cửa 24.00 phiên 29/12, dưới mức cắt lỗ 24.50 (hôm đó chưa có giá). "
+           "Cũng dưới mức phiên 28/12.")
+
+
+def test_a_mark_locked_only_while_it_was_read_keeps_what_it_knew(tmp_path, monkeypatch):
+    status, before = _pending(tmp_path, monkeypatch, h._READ_TRIES)
+    after = _state(tmp_path)
+    assert status == "sent" and after["close"] == "2026-12-30"
+    assert after["checked"] == {"*": "2026-12-30", "SSI": "2026-12-25", "FPT": "2026-12-30"}
+    assert {k: after[k] for k in ("flags", "grown", "qty_at")} == {k: before[k] for k in ("flags", "grown", "qty_at")}
+    lines = _dec(tmp_path, 31)
+    assert lines[1] == PENDING and "FPT" not in "\n".join(lines)            # FPT tối 30/12 đã so rồi
+
+
+def test_a_mark_still_locked_after_sending_is_left_alone(tmp_path, monkeypatch):
+    status, before = _pending(tmp_path, monkeypatch, 99)
+    assert status == "sent_unmarked" and _state(tmp_path) == before
+    assert _dec(tmp_path, 31)[1] == PENDING
+
+
+def test_a_mark_locked_and_then_found_broken_is_written_anew(tmp_path, monkeypatch):
+    real = hn._load_state
+    monkeypatch.setattr(hn, "_load_state", lambda p: _meta(tmp_path, "holdings_note", "{hỏng") and real(p))
+    status, _ = _pending(tmp_path, monkeypatch, h._READ_TRIES)
+    monkeypatch.setattr(hn, "_load_state", real)
+    assert status == "sent" and _state(tmp_path)["checked"]["SSI"] == "2026-12-30"
+
+
 def test_a_crash_in_the_stop_lines_does_not_move_the_dates(tmp_path, monkeypatch):
     """Dòng thủng mức mất vì code lỗi: mốc phải đứng yên để tối sau còn báo."""
     _ago(tmp_path)
@@ -936,7 +991,7 @@ def test_a_late_price_between_two_possible_levels_is_not_called_clean(tmp_path):
     _hold(tmp_path, _lot("GMD"), plans={"GMD": _plan(78_000.0, anchor={"date": "2026-12-01", "close": 90.0})})
     _events(("GMD", "2026-12-10", BONUS), ("GMD", "2026-12-15", "Phát hành cổ phiếu cho người lao động"))
     lines = _dec(tmp_path, 24)
-    assert "Chưa so bù được mức cắt lỗ: GMD (phiên 23/12 chưa rõ mức nào đúng)." in lines
+    assert "Chưa so bù được mức cắt lỗ: GMD (phiên 23/12 chưa rõ mức nào đúng)." in lines[1]
     assert not any("không dưới mức" in x for x in lines)
 
 
@@ -952,7 +1007,25 @@ def test_a_level_changed_after_the_blind_session_is_not_applied_backwards(tmp_pa
     _ago(tmp_path, close="2026-12-29", SSI="2026-12-28")
     _two(tmp_path, d28=25.0, d29=23.9, d30=25.0)
     _hold(tmp_path, _lot("SSI"), plans={"SSI": _plan(24_000.0, set_on="2026-12-30")})
-    assert _dec(tmp_path, 30)[1:] == [QUIET, "Chưa so bù được mức cắt lỗ: SSI (phiên 29/12 là trước ngày đặt mức)."]
+    assert _dec(tmp_path, 30)[1:] == [
+        QUIET, "<b>Cần quyết định</b>: Chưa so bù được mức cắt lỗ: SSI (phiên 29/12 là trước ngày đặt mức)."]
+
+
+def test_a_blind_session_on_the_day_the_level_was_typed_is_not_called_clean(tmp_path):
+    """29/12 nguồn lỗi mã SSI (giá thật 23.90, mức 24.50), tối đó người dùng hạ mức còn 23.50."""
+    _ago(tmp_path, close="2026-12-29", SSI="2026-12-28")
+    _two(tmp_path, d28=25.0, d29=23.9, d30=25.0)
+    _hold(tmp_path, _lot("SSI"), plans={"SSI": _plan(23_500.0, set_on="2026-12-29")})
+    assert _dec(tmp_path, 30)[1:] == [
+        QUIET, "<b>Cần quyết định</b>: Chưa so bù được mức cắt lỗ: SSI (phiên 29/12 là ngày đặt mức, app không còn giữ "
+        "mức trước đó nếu có)."]
+
+
+def test_a_close_below_the_level_typed_that_same_day_is_still_told(tmp_path):
+    _ago(tmp_path, close="2026-12-29", SSI="2026-12-28")
+    _two(tmp_path, d28=25.0, d29=23.4, d30=25.0)
+    _hold(tmp_path, _lot("SSI"), plans={"SSI": _plan(23_500.0, set_on="2026-12-29")})
+    assert "SSI đóng cửa 23.40 phiên 29/12, dưới mức cắt lỗ 23.50 (hôm đó chưa có giá)." in _dec(tmp_path, 30)[1]
 
 
 def test_a_ticker_that_only_now_gets_a_stop_has_nothing_to_catch_up(tmp_path):
@@ -1084,7 +1157,9 @@ def _on(wh, day, **kw):
     return _night(wh, session=date(2026, 12, day), now=datetime(2026, 12, day, 19), **kw)[1]
 
 
-OLD_QTY = "Số lượng GMD có thể cần cập nhật vì có chia thêm cổ phiếu ngày 24/12. Trong lúc chờ, tỉ trọng tính cả phần mới."
+OLD_QTY = ("Số lượng GMD có thể cần cập nhật vì có chia thêm cổ phiếu ngày 24/12: ở trang Danh mục, xoá vị thế cũ rồi "
+           "thêm lại với số lượng và giá mua sau khi chia, giữ nguyên ngày mua cũ. Trong lúc chờ, tỉ trọng tính cả "
+           "phần mới.")
 NEW_SHARES = "đã tính cổ phiếu mới của GMD, số lượng trong danh mục chưa cập nhật"
 
 
@@ -1167,6 +1242,25 @@ def test_buying_on_the_ex_date_is_not_a_correction_of_the_old_quantity(calm):
     h.save_positions(calm, [_lot("GMD", 1500), _lot("SSI", 1500), _lot("GMD", 800, 60_000.0, "2026-12-24")])
     _on(calm, 28)
     assert _state(calm)["grown"] == {}
+
+
+@pytest.mark.parametrize("old,new", [(1000, 500), (1001, 500), (1001, 501)])        # 500.5: cổ phiếu lẻ
+def test_the_new_shares_entered_as_their_own_lot_end_the_waiting(calm, old, new):
+    _bonus(calm)
+    lots = [_lot("GMD", old), _lot("SSI", 1500)]
+    h.save_positions(calm, lots)
+    _meta(calm, "holdings_note", {**_state(calm), "qty": {"GMD": old, "SSI": 1500}})
+    _on(calm, 24)
+    assert _state(calm)["grown"] == {"GMD": ["2026-12-24", old, 0.5]}
+    h.save_positions(calm, [*lots, _lot("GMD", new, 60_000.0, "2026-12-28")])
+    assert not any("ngưỡng" in x or "Số lượng" in x for x in _on(calm, 28))
+    assert _state(calm)["grown"] == {}
+
+
+def test_new_shares_already_entered_as_a_lot_on_the_ex_date_need_no_reminder(calm):
+    lots = _bonus(calm)
+    h.save_positions(calm, [*lots, _lot("GMD", 500, 60_000.0, "2026-12-24")])
+    assert not any("Số lượng" in x for x in _on(calm, 24)) and _state(calm)["grown"] == {}
 
 
 def test_selling_old_shares_keeps_the_pending_bonus_with_the_new_quantity(calm):
@@ -1384,6 +1478,14 @@ def test_at_most_ten_lines_and_the_first_group_is_never_cut(tmp_path, monkeypatc
     assert "conflicted" not in body                                        # nhóm cuối bị cắt trước
 
 
+def test_an_unreadable_mark_is_said_even_in_the_longest_note(tmp_path, monkeypatch):
+    """Mốc của các mã còn chờ giá mất theo file: không nói tối nay thì không tối nào nói nữa."""
+    _busy(tmp_path, monkeypatch)
+    _meta(tmp_path, "holdings_note", "{hỏng")
+    lines = _night(tmp_path)[1]
+    assert len(lines) == 10 and "Không đọc được kết quả tối trước nên tối nay không so được cờ của Sở" in lines[0]
+
+
 def test_every_change_cut_from_a_long_note_comes_the_next_evening(calm, monkeypatch):
     """Một ngưỡng vượt, một cờ đổi, một cờ mới kiểm được, một mã mất đường kiểm: dòng nào bị cắt thì mai nói lại."""
     _limits(calm, max_position_pct=70.0)                                   # SSI 71.8%
@@ -1502,6 +1604,14 @@ def test_unreadable_portfolio_sends_one_line_once_and_keeps_the_baseline(calm):
     after = _state(calm)
     assert after["close"] == "2026-12-25"
     assert (after["checks"], after["basis"]) == (before["checks"], before["basis"])
+
+
+def test_an_unreadable_portfolio_does_not_hide_an_unreadable_mark(calm):
+    _prices(calm, "ACB", 23.0, 23.0)
+    _meta(calm, "portfolio", "{hỏng")
+    _meta(calm, "holdings_note", "{hỏng")
+    line, = _night(calm)[1]
+    assert "Không đọc được file danh mục" in line and "Không đọc được kết quả tối trước" in line
 
 
 def test_unreadable_plans_keep_the_header_and_lead_with_the_problem(calm):

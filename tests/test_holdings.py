@@ -413,6 +413,35 @@ def test_no_anchor_on_prices_that_may_be_on_the_old_basis(tmp_path):
     assert h.plan_anchor("GMD", tmp_path, D("2026-12-21")) is None
 
 
+@pytest.mark.parametrize("marker", [
+    {"covered_session": "2026-12-18"},                                      # máy tắt tối 21/12
+    {"covered_session": "2026-12-21", "failed_tickers": ["GMD"]}])           # nguồn lỗi đúng mã này
+def test_a_bar_left_at_midday_is_not_an_anchor(tmp_path, marker):
+    """📥 lúc 14:00 ngày 21/12 để lại 24.60, giá đóng cửa thật là 25.20: neo vào 24.60 thì khi giá thật về, app
+    tưởng kho đã điều chỉnh giá cũ và so với mức 25.507 người dùng không hề đặt."""
+    (tmp_path / "_meta").mkdir()
+    (tmp_path / "_meta" / "pipeline_status.json").write_text(json.dumps({"updater": marker}))
+    bars, today = {"2026-12-17": 25.0, "2026-12-18": 25.0}, D("2026-12-22")
+    _prices(tmp_path, "GMD", {**bars, "2026-12-21": 24.6})
+    anchor = h.plan_anchor("GMD", tmp_path, today)
+    assert anchor == {"date": "2026-12-18", "close": 25.0}
+    plan = h.make_plan(None, stop=24_900.0, shown_stop=None, reason="", order_placed=False, order_expires=None,
+                       today=today, anchor=anchor, restate_ok=True)
+    _prices(tmp_path, "GMD", {**bars, "2026-12-21": 25.2, "2026-12-22": 25.1})
+    e = h.effective_stop("GMD", plan, today, tmp_path)
+    assert (e["stop"], e["review"], e["note"]) == (24_900, False, "")
+    # Có bar sau nó thì bar 21/12 đã được lấy lại: neo được, kể cả khi marker chưa dời.
+    assert h.plan_anchor("GMD", tmp_path, today) == {"date": "2026-12-21", "close": 25.2}
+
+
+def test_the_bar_before_a_midday_bar_is_no_anchor_across_an_ex_date(tmp_path):
+    (tmp_path / "_meta").mkdir()
+    (tmp_path / "_meta" / "pipeline_status.json").write_text(json.dumps({"updater": {"covered_session": "2026-12-18"}}))
+    _prices(tmp_path, "GMD", {"2026-12-18": 90.0, "2026-12-21": 60.0})
+    _events(("GMD", "2026-12-21", BONUS))
+    assert h.plan_anchor("GMD", tmp_path, D("2026-12-22")) is None
+
+
 # ── make_plan / plan_active ──────────────────────────────────────────────────
 
 def _make(old, **kw):

@@ -101,11 +101,13 @@
 - **Danh mục đang giữ** (24/12): `vnstock_holdings` là nguồn luật DUY NHẤT cho kế hoạch thoát (mức cắt lỗ + lệnh ở công ty
   chứng khoán), tập trung, tiền mặt, sổ bán; trang Danh mục (`dashboard/portfolio_panels.py`) và tin tối cùng gọi nên
   không lệch nhau. File `_meta/holding_plans|holding_limits|sales_history.json` (ĐỒNG; giá kho là NGHÌN), đọc CHẶT: hỏng
-  thì raise, không coi là rỗng. Mức cắt quy đổi qua ngày không hưởng quyền LÚC ĐỌC, không ghi ngược.
+  thì raise, không coi là rỗng. Mức cắt quy đổi qua ngày không hưởng quyền LÚC ĐỌC, không ghi ngược. Neo của mức
+  (`plan_anchor`) bỏ qua bar cuối kho khi marker chưa phủ phiên đó hoặc mã nằm trong `failed_tickers`: có thể là giá giữa phiên.
   `vnstock_holdings_note` (bước `holdings-note`, sau `test`): mỗi nguồn dòng là một hàm trong `_SOURCES`, một nguồn nổ
   thành một dòng "chưa kiểm được"; chưa so được mức nào thì nói tên mã, không bao giờ báo yên giả. Một tin mỗi PHIÊN
   PHỦ, chạy bù sáng hôm sau vẫn gửi (khác brief); dấu + nền "Vừa đổi" ở `_meta/holdings_note.json` (hỏng ⇒ chép `.corrupt`,
-  coi như lần đầu). `run.py holdings-note --dry-run` xem trước, `--force` gửi lại.
+  coi như lần đầu; bị KHOÁ lúc đọc ⇒ gửi xong đọc lại, được thì giữ nền trong file và chỉ dời mốc của mã không còn phiên nợ,
+  vẫn khoá thì không ghi, trả `sent_unmarked`). `run.py holdings-note --dry-run` xem trước, `--force` gửi lại.
   Giá giữa phiên (📥 rồi 🧩 trước lượt tối): `vnstock_rollup.why_prices_not_final(kho, phiên)` soi marker updater, chưa phủ
   phiên hoặc lượt gần nhất không lấy được mã nào ⇒ `not_final`, không gửi, không đóng dấu (lượt có sync thì `run.py` báo mất
   tin); `--force` vẫn gửi, đầu tin ghi "giá chưa chốt" và cũng không đóng dấu. Không có hoặc không đọc được marker ⇒ coi là
@@ -115,7 +117,9 @@
   không có bar, không rõ mức ⇒ đứng yên). Mỗi tối `_catch_up` so mọi phiên sau mốc (tối đa 5, lịch = bỏ cuối tuần + phải có
   cổ phiếu có bar) với kế hoạch có `set_on` ≤ phiên đó. Một cơ chế này lo cả tối mất tin, giá về muộn, mã vừa hết cách ly, file
   danh mục/kế hoạch hỏng và tin đầu tiên không gửi được (mốc đầu ghi TRƯỚC khi gửi, `close` vẫn null nên phiên chưa tính là đã
-  gửi). Không chắc kho đã chia giá cũ cho quyền sau đó chưa thì so với mức CAO hơn.
+  gửi). Không chắc kho đã chia giá cũ cho quyền sau đó chưa thì so với mức CAO hơn. Đóng cửa trên mức mà đúng ngày đặt mức ⇒
+  "Chưa so bù được" (mức trước đó không còn lưu). Câu đó chung dòng với "Chưa so được" ở nhóm đầu, câu "Không đọc được kết quả
+  tối trước" ở dòng tiêu đề: mốc đã dời hoặc đã mất nên bị cắt là không tối nào nói lại.
   Khoá trong `holdings_note.json`: `close` (phiên đã gửi) · `checked` = `{mã: ngày}`, thêm `"*"` cho mã chưa có dòng riêng (mới
   mua, mới đặt mức): dời mỗi tối đọc được kế hoạch; file cũ ghi một ngày chung thì ngày đó thành `"*"` · `basis`, `checks` (tập
   trung) · `flags`, `flags_failed` (cờ của Sở) · `stops` · `qty`, `qty_at` (số lượng từng mã của các lô đã có tới phiên nào) ·
@@ -123,9 +127,10 @@
   thiếu khoá vẫn đọc được. Dòng "Vừa đổi" hay câu nhắc số lượng bị cắt vì quá 10 dòng ⇒ nền của
   khoá đó giữ như cũ (`_Ctx.undo`), tối sau nói lại; thêm dòng loại này PHẢI thêm một mục undo.
   Mức cắt app tự quy đổi: nói MỘT lần ("quy đổi từ X sang Y", khoá `stops` = `[mức gõ, ngày đặt, mức đã nói]`). Câu "Không mã nào đóng cửa dưới mức cắt lỗ bạn đặt" chỉ khi đã so được thật, không có
-  việc cần quyết định, không còn kế hoạch cũ bị bỏ ngoài và không mã nào nằm giữa hai mức chưa rõ. Tập trung: báo khi lần
-  trước chưa phải `fail` (kể cả tối đầu); vừa chia thêm cổ phiếu ⇒ lô mua trước ngày GDKHQ tính theo số lượng × (1 + tỉ lệ)
-  tới khi số lượng của CHÍNH các lô đó tăng (lô mua từ ngày GDKHQ trở đi không tính, bán bớt thì nhớ số còn lại), dòng vượt
+  việc cần quyết định (phiên trước chưa so bù được thì không tính), không còn kế hoạch cũ bị bỏ ngoài và không mã nào nằm
+  giữa hai mức chưa rõ. Tập trung: báo khi lần trước chưa phải `fail` (kể cả tối đầu); vừa chia thêm cổ phiếu ⇒ lô mua trước ngày GDKHQ tính theo số lượng × (1 + tỉ lệ)
+  tới khi số lượng của CHÍNH các lô đó tăng (bán bớt thì nhớ số còn lại) hoặc có một lô từ ngày GDKHQ trở đi đúng bằng số cổ
+  phiếu được chia (± 1; mua thêm số khác không tính), dòng vượt
   ngưỡng ghi rõ điều đó, nhắc sửa số lượng một lần. Tiêu đề không có tỉ
   lệ (`event_kind` = None: ESOP, phát hành riêng lẻ, quyền mua) ⇒ "có sự kiện", không gọi là ngày không hưởng quyền.
   `vnstock_exchange_status` (bước `exchange-status`, trước `holdings-note`): cờ của Sở qua DNSE MCP, kèm ba mã đối chứng
