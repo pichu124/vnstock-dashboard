@@ -18,8 +18,9 @@ jobs:
 
       # Suite chạy được không cần streamlit/vnstock/plotly (tests mock chúng);
       # cài tối thiểu cho nhanh — các test cần vnstock thật sẽ tự skip.
+      # jinja2: bảng tô màu của pandas (.style) cần nó; trên máy thật nó đi theo streamlit.
       - name: Install deps
-        run: pip install pandas numpy pyarrow python-dotenv requests rich pytest
+        run: pip install pandas jinja2 numpy pyarrow python-dotenv requests rich pytest
 
       - name: Run tests
         run: python -m pytest tests/ -q

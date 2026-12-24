@@ -48,7 +48,7 @@ Cổ phiếu HNX nghỉ 24–25/12, giao dịch lại trên HOSE từ 28/12 (±7
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| H1 | Lấy `main` mới + chạy test | 🖥️ DESKTOP | TRƯỚC 18:00 24/12 | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
+| H1 | Lấy `main` mới + chạy test | 🖥️ DESKTOP | gộp vào D0 ở trên | — |
 | H2 | Hỏi công ty chứng khoán: lệnh điều kiện/cắt lỗ của mã HNX có bị huỷ không | ○ | trước 28/12 | — |
 
 ## 🔍 23/12: rà toàn app, sửa lỗi (🖥️ ĐÃ MERGE + test xanh 23/12, còn 💻 R2)
@@ -71,7 +71,7 @@ Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn
 **ĐÃ CHỐT 23/12 — để như hiện tại:** mỗi tối quét lại, mã nào còn tín hiệu mua thì lệnh cũ bị thay bằng lệnh mới. Hệ quả
 đã biết: lệnh có tín hiệu kéo dài không được chấm lãi/lỗ, nên win rate chỉ phản ánh các lệnh còn lại.
 
-## 🩹 07–08/12: sổ cách ly dồn 43 mã + bước tự chữa mới (nhánh `claude/pensive-noether-9wt4rv`, CHỜ MERGE)
+## 🩹 07–08/12: sổ cách ly dồn 43 mã + bước tự chữa mới (🖥️ ĐÃ MERGE, còn B3–B4)
 
 **Chuyện gì (đã chữa tay 07–08/12, 🖥️):** đăng nhập Claude CLI hết hạn ⇒ đăng nhập lại (`brief_pack --check` ok).
 Sổ cách ly lệch cơ sở dồn **43 mã ~3,5 tuần** không ai hay (FPT thiếu 8 phiên): `rebase_ticker_history.py
@@ -89,7 +89,7 @@ GTGD ✅. Phái sinh khối ngoại đứng từ 27/11 ⇒ `futures-foreign --fo
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| B1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | ngoài giờ pipeline (trước 18:00 hoặc sau `⏱ TỔNG`) | `git fetch origin claude/pensive-noether-9wt4rv` → `git merge origin/claude/pensive-noether-9wt4rv` → `python run.py test` (badge đỏ = dừng, dán lỗi) |
+| ✅ B1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | xong, nằm trong bản test xanh 23/12 | — |
 | B2 | Soi đêm đầu có bước mới | 🖥️ DESKTOP | sáng hôm sau B1 | `Select-String -Path run_daily.log -Pattern 'basis-heal' -Encoding UTF8 \| Select-Object -Last 4` ⇒ sổ rỗng chỉ có dòng `[sync] ⏱ basis-heal: 0.0s`; có mã thì thêm `[basis-heal] chữa N/M mã` + tin Telegram 🩹 |
 | B3 | Op.CF brief_watch: lấy số trong sổ | ○ một lần (kho) | lúc nào cũng được | `python -c "import json; d=json.load(open('data_warehouse/_meta/brief_watch.json', encoding='utf-8')); last={e['ticker']: e for e in d.get('events', []) if e.get('kind')=='ocf_scale'}; [print(t, last[t].get('ocf_ty'), last[t].get('mcap_ty'), last[t].get('ratio')) for t in ('PAN','HSG','CDC','HHS','PSD') if t in last]"` |
 | B4 | Op.CF: nguồn trả kỳ nào | ○ máy nào cũng được (chỉ đọc) | sau B3 | `$env:PYTHONIOENCODING = "utf-8"` rồi `python vnstock_fundamental_updater.py --diag HSG \| Select-Object -Last 30` — lặp với `PAN` |
