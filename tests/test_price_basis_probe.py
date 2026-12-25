@@ -15,7 +15,10 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_unit_continuity as cuc  # noqa: E402
 import probe_price_basis as ppb  # noqa: E402
+
+from tests.conftest import freeze_today  # noqa: E402
 
 BRK = date(2026, 6, 15)
 
@@ -102,6 +105,12 @@ def test_zero_and_negative_closes_are_dropped_before_dividing():
 
 # ── Tự tìm ngày vách + chạy nhiều mã (thêm 18/08 sau bảng quét 149 mã) ──────
 
+@pytest.fixture
+def fixed_today(monkeypatch):
+    """Các kho giả bên dưới có bar tới 17/08/2026."""
+    freeze_today(monkeypatch, ppb, cuc)
+
+
 def _write_bars(wh: Path, ticker: str, closes, dates):
     import pandas as _pd
     d = wh / "prices" / f"ticker={ticker}" / "year=2026"
@@ -112,7 +121,7 @@ def _write_bars(wh: Path, ticker: str, closes, dates):
         d / "p.parquet", index=False)
 
 
-def test_break_date_is_found_from_the_warehouse(tmp_path):
+def test_break_date_is_found_from_the_warehouse(tmp_path, fixed_today):
     """Bảng quét ra 149 mã; bắt người dùng chép tay từng ngày vách là mời sai
     sót. Probe tự tìm vách NẶNG NHẤT, dùng lại `find_jumps` của tool kia để
     hai bên không bao giờ bất đồng về "đâu là vách"."""
@@ -123,7 +132,7 @@ def test_break_date_is_found_from_the_warehouse(tmp_path):
     assert ppb._find_break(wh / "prices", "VHM").isoformat() == dates[1]
 
 
-def test_no_suspect_jump_returns_none_not_a_guess(tmp_path):
+def test_no_suspect_jump_returns_none_not_a_guess(tmp_path, fixed_today):
     import pandas as _pd
     wh = tmp_path / "wh"
     dates = [str(d.date()) for d in _pd.bdate_range(end="2026-08-17", periods=3)]
@@ -259,6 +268,7 @@ class TestSweepCli:
 # trọng", còn universe huấn luyện chọn theo THÀNH PHẦN CHỈ SỐ (VN30/VNMID) —
 # hai tiêu chí khác nhau, và khoảng hở giữa chúng đi thẳng vào backtest.
 
+@pytest.mark.usefixtures("fixed_today")
 class TestUniverseBlindSpot:
     def _warehouse(self, tmp_path, tickers, gtgd_ty):
         """Kho giả: mỗi mã 20 bar với GTGD ~ `gtgd_ty` tỷ/phiên."""

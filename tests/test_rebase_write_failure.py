@@ -34,6 +34,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from tests.conftest import freeze_today
+
 _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "rebase_ticker_history.py"
 _spec = importlib.util.spec_from_file_location("rebase_ticker_history_wf", _SCRIPT)
 R = importlib.util.module_from_spec(_spec)
@@ -621,6 +623,11 @@ class TestTailRatios:
     — chúng cho ra cùng bộ số. Nhìn thẳng vào đuôi chuỗi thì tách được ngay:
     bar 0.9964 nằm ở đâu, một mình hay có bạn, giá kho/nguồn ra sao.
     """
+
+    @pytest.fixture(autouse=True)
+    def _today_is_fixed(self, monkeypatch):
+        import check_unit_continuity as cuc
+        freeze_today(monkeypatch, R, cuc)
 
     def _wh(self, tmp_path, ratios):
         days = [date(2026, 8, 10) + timedelta(days=i) for i in range(len(ratios))]

@@ -16,9 +16,18 @@ import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import check_unit_continuity as cuc  # noqa: E402
+import probe_price_basis as ppb  # noqa: E402
 import rebase_ticker_history as rth  # noqa: E402
 
+from tests.conftest import freeze_today  # noqa: E402
+
 BRK = date(2026, 8, 3)
+
+
+@pytest.fixture(autouse=True)
+def _today_is_fixed(monkeypatch):
+    freeze_today(monkeypatch, rth, ppb, cuc)
 
 
 def _dates(n=12, end="2026-08-17"):

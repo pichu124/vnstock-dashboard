@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -17,6 +18,13 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import check_unit_continuity as cuc  # noqa: E402
+
+from tests.conftest import FROZEN_TODAY as TODAY, freeze_today  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _today_is_fixed(monkeypatch):
+    freeze_today(monkeypatch, cuc)
 
 
 def _series(closes, start="2026-08-01"):
@@ -345,8 +353,7 @@ def test_ancient_break_is_shown_but_not_actionable(tmp_path, capsys):
 def test_recent_break_is_still_actionable(tmp_path, capsys):
     """Lưới không được nới rộng đến mức nuốt luôn ca thật: vách trong tầm
     lookback vẫn phải làm exit 1 (ca VVS 2026-06-15)."""
-    import datetime as _d
-    recent = [(_d.date.today() - _d.timedelta(days=n)).isoformat()
+    recent = [(TODAY - timedelta(days=n)).isoformat()
               for n in (9, 8, 7)]
     wh = tmp_path / "wh"
     _write_bars(wh, "BBB", _gapped([112.5, 71.21, 72.0], recent))
@@ -385,12 +392,11 @@ def test_clean_tickers_are_folded_into_one_line(tmp_path, capsys):
     """Ca thật 19/08: 50 mã × (chú thích + bảng 10 bar) = ~600 dòng phải cuộn
     để tìm đúng 1 mã đáng đọc. Danh sách phải cuộn thì người ta bỏ qua — cùng
     lý do đã hạ vách ngoài lookback xuống ℹ."""
-    import datetime as _d
     wh = tmp_path / "wh"
     ok = [str(d.date()) for d in pd.bdate_range(end="2026-08-17", periods=3)]
     _write_bars(wh, "CLEANA", _gapped([10.0, 10.1, 10.2], ok))
     _write_bars(wh, "CLEANB", _gapped([20.0, 20.1, 20.2], ok))
-    recent = [(_d.date.today() - _d.timedelta(days=n)).isoformat()
+    recent = [(TODAY - timedelta(days=n)).isoformat()
               for n in (9, 8, 7)]
     _write_bars(wh, "BROKEN", _gapped([112.5, 71.21, 72.0], recent))
 
@@ -420,8 +426,7 @@ def test_reverting_dip_is_not_a_basis_shift(tmp_path, capsys):
     nhưng probe xác nhận kho khớp nguồn 1.0000× TỪNG BAR — dữ liệu nguồn đúng,
     chỉ là mã kém thanh khoản khớp lác đác. Lệch cơ sở là BẬC THANG GIỮ
     NGUYÊN: nguồn rebase cả chuỗi thì giá không quay lại mức cũ."""
-    import datetime as _d
-    days = [(_d.date.today() - _d.timedelta(days=n)).isoformat()
+    days = [(TODAY - timedelta(days=n)).isoformat()
             for n in (12, 11, 10, 9)]
     wh = tmp_path / "wh"
     _write_bars(wh, "XDH", _gapped([15.41, 10.40, 13.97, 11.94], days))
@@ -433,8 +438,7 @@ def test_reverting_dip_is_not_a_basis_shift(tmp_path, capsys):
 def test_persistent_step_is_still_a_basis_shift(tmp_path, capsys):
     """Chống nới tay: ca VVS (112.50 → 71.21 rồi ở nguyên vùng 71-72) PHẢI
     vẫn bị kết tội — đó mới là chữ ký lệch cơ sở thật."""
-    import datetime as _d
-    days = [(_d.date.today() - _d.timedelta(days=n)).isoformat()
+    days = [(TODAY - timedelta(days=n)).isoformat()
             for n in (12, 11, 10, 9)]
     wh = tmp_path / "wh"
     _write_bars(wh, "VVS", _gapped([112.50, 71.21, 72.0, 71.5], days))
@@ -445,8 +449,7 @@ def test_persistent_step_is_still_a_basis_shift(tmp_path, capsys):
 def test_revert_reason_is_spelled_out(tmp_path, capsys):
     """Người đọc phải biết VÌ SAO nó thôi bị kết tội, không thì lần sau lại
     nghi ngờ chính công cụ."""
-    import datetime as _d
-    days = [(_d.date.today() - _d.timedelta(days=n)).isoformat()
+    days = [(TODAY - timedelta(days=n)).isoformat()
             for n in (12, 11, 10)]
     wh = tmp_path / "wh"
     _write_bars(wh, "XDH", _gapped([15.41, 10.40, 13.97], days))

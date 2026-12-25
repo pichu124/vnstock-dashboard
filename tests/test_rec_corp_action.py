@@ -26,6 +26,7 @@ import pandas as pd
 import pytest
 
 import vnstock_events as ev
+from tests.conftest import FROZEN_TODAY, freeze_today
 
 _BONUS = "Phát hành cổ phiếu - Cổ phiếu thưởng tỉ lệ 50.0%"
 
@@ -359,8 +360,9 @@ def test_price_events_reads_cache_and_drops_meeting_events(tmp_path):
     assert ev.price_events("GMD", d, d + timedelta(days=5)) == []   # after là mở
 
 
-def test_ledger_dedups_and_prunes_very_old_events():
-    old = date.today() - timedelta(days=ev.LEDGER_KEEP_DAYS + 5)
+def test_ledger_dedups_and_prunes_very_old_events(monkeypatch):
+    freeze_today(monkeypatch, ev)
+    old = FROZEN_TODAY - timedelta(days=ev.LEDGER_KEEP_DAYS + 5)
     row = {"ticker": "GMD", "ex_date": "2026-10-07", "title": _BONUS}
     ev._record_ledger([row, dict(row)])
     ev._record_ledger([row, {"ticker": "PET", "ex_date": old.isoformat(),

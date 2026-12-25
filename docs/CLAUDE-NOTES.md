@@ -7011,6 +7011,21 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# ⏳ U95. 29 test sẽ tự đỏ trong 2027–2028 vì mẫu ghi ngày cứng (25/12)
+
+Đo bằng đồng hồ giả, cả bộ test, có cài vnstock: 05/07/2027 đỏ 1 · 27/12/2027 đỏ 24 · 30/06/2028 đỏ 29 (thêm 4 test đường cong dầu ở
+`test_assets` và `test_suspect_jump_matching_a_corp_action_names_the_cause`). Đều cùng một dạng: bar mẫu ngày 2026, còn code lấy cửa sổ lùi
+từ hôm nay (`rebase_ticker_history`, `probe_price_basis`, `check_unit_continuity` 365, 400 và 730 ngày; `vnstock_assets.latest` 400 ngày; sổ quyền
+`vnstock_events` `LEDGER_KEEP_DAYS`). Test đỏ trên 🖥️ là pipeline dừng, mất brief.
+
+**Sửa:** `tests/conftest.py::freeze_today(monkeypatch, *module)` thay `date` của module, "hôm nay" = 25/12/2026 cho cả sáu file. Bản đầu đặt
+ngay sau bar mẫu cuối (18/08): người kiểm thử 98 đột biến thì 13 ca thu ngắn cửa sổ không còn test nào bắt, nên dời ra xa bar mẫu. Không đổi
+cửa sổ nào, không bỏ hay nới test. Code sản phẩm chỉ đổi cách viết ở `check_unit_continuity` (`pd.Timestamp.now().normalize()` →
+`pd.Timestamp(date.today())`, cùng giá trị) để ba công cụ đóng băng chung một kiểu. Không ca nào do code sai.
+
+**Đo lại:** `test_freshness::test_file_age_seconds_returns_positive_for_existing` đỏ dưới đồng hồ giả là do cách giả (mtime của file), không
+phải lỗi.
+
 # 🔌 U94. Connector claude.ai chết từ 09/12 vì desktop dùng token setup-token (25/12)
 
 🖥️ 25/12: `exchange-status --probe` và `holdings-feed --probe` đều "không có lượt gọi tool nào trả kết quả". Tài liệu Claude Code
@@ -7039,7 +7054,7 @@ hồ 04/01 và 29/03/2027 trước khi merge cũng không thấy. Nay test giả
 
 **Cách soát nhóm test bị bỏ qua ở cloud** (`vnstocks.com` đã được phép): venv riêng `--system-site-packages`, rồi
 `pip install --extra-index-url https://vnstocks.com/api/packages vnstock==6.0.0 vnstock-oapi==0.1.1` ⇒ 0 skipped. Làm bước này
-trước khi giao bản mới cho 🖥️. Với đồng hồ giả 28/12, 29/12/2026, 04/01, 28/01, 01/03, 05/07/2027: chỉ đúng test này đỏ.
+trước khi giao bản mới cho 🖥️. Với đồng hồ giả 28/12, 29/12/2026, 04/01, 28/01, 01/03/2027: chỉ đúng test này đỏ (từ 13/06/2027 còn test khác, xem U95).
 
 # 📒 U92. DANH MỤC GÓI 2 — hạn quyền mua, cảnh báo giá mỗi tối, nội bộ đăng ký bán, cổ phiếu ở giữa (24/12)
 

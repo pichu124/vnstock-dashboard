@@ -18,6 +18,7 @@ in depth + tài liệu bài học tại chỗ); trùng với đây là vô hại
 """
 from __future__ import annotations
 
+from datetime import date
 from importlib.machinery import PathFinder
 from importlib.util import find_spec
 
@@ -40,6 +41,24 @@ def _installed(module: str) -> bool:
         # sys.modules giữ bản GIẢ không __spec__ (test_dashboard gắn MagicMock vào
         # "streamlit" lúc thu thập) ⇒ tìm thẳng trên sys.path.
         return PathFinder.find_spec(module) is not None
+
+
+FROZEN_TODAY = date(2026, 12, 25)
+
+
+def freeze_today(monkeypatch, *modules, day=FROZEN_TODAY) -> None:
+    """`date.today()` của từng module = `day`. Dữ liệu mẫu ghi ngày cứng mà code lấy cửa sổ lùi từ hôm
+    nay (365/400/730 ngày) thì phải đi kèm "hôm nay" cứng, không thì một ngày nào đó test tự đỏ và 🖥️
+    mất brief tối (đo 25/12/2026: 24 test đỏ trong năm 2027).
+
+    `day` để CÁCH bar mẫu cuối vài tháng, đừng đặt sát: sát quá thì lỡ thu cửa sổ 365 còn 100 ngày
+    mẫu vẫn nằm gọn trong đó và không test nào đỏ."""
+    class _Today(date):
+        @classmethod
+        def today(cls):
+            return day
+    for module in modules:
+        monkeypatch.setattr(module, "date", _Today)
 
 
 def needs(module: str):

@@ -15,10 +15,16 @@ import pandas as pd
 import pytest
 
 import vnstock_assets as va
+from tests.conftest import freeze_today
 
 TODAY = date(2026, 10, 9)
 NOW = datetime(2026, 10, 9, 20, 0)
 T = "2026-10-09T20:00:00"
+
+
+@pytest.fixture(autouse=True)
+def _today_is_fixed(monkeypatch):
+    freeze_today(monkeypatch, va)            # `va.latest` chỉ đọc 400 ngày gần nhất
 
 
 def _rows(key):

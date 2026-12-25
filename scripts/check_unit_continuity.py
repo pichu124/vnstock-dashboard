@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -134,7 +134,7 @@ def load_bars(prices_dir: Path, ticker: str,
     df = pd.concat(frames, ignore_index=True)
     df["time"] = pd.to_datetime(df["time"])
     if since_days > 0:
-        cutoff = pd.Timestamp.now().normalize() - pd.Timedelta(days=since_days)
+        cutoff = pd.Timestamp(date.today()) - pd.Timedelta(days=since_days)
         df = df[df["time"] >= cutoff]
     return df.sort_values("time").reset_index(drop=True)
 
@@ -167,7 +167,7 @@ def find_jumps(df: pd.DataFrame, jump_pct: float = JUMP_PCT) -> list[dict]:
         ratio = cur / prev
         inv = 1 / ratio
         gap = int((times.iloc[i] - times.iloc[i - 1]).days)
-        age_days = int((pd.Timestamp.now().normalize() - times.iloc[i]).days)
+        age_days = int((pd.Timestamp(date.today()) - times.iloc[i]).days)
         is_unit = UNIT_LO <= ratio <= UNIT_HI or UNIT_LO <= inv <= UNIT_HI
         if is_unit:
             why, suspect = "VẾT QUY ĐỔI SÓT (~1000× — VND lẫn nghìn VND)", True

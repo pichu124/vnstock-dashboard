@@ -79,7 +79,7 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   `run.py` — thêm file test mới thì phải ghi vào đó, không thì `--fast` không chạy nó.
 - Trước khi tạo PR về `main` → `python run.py test` (đầy đủ). **Đổi slug/migration ⇒ chạy FULL
   trước khi push** (30/09 mất brief vì test ngoài whitelist, U65). Test đọc env PHẢI xoá biến
-  theo TIỀN TỐ — `.env` máy thật lọt vào pytest.
+  theo TIỀN TỐ — `.env` máy thật lọt vào pytest. Mẫu ghi ngày cứng ⇒ `conftest.freeze_today` (U95).
 - Kết quả ghi `data_warehouse/_meta/test_status.json` → badge sidebar. Badge đỏ = KHÔNG merge/deploy.
 - ~44s của `--fast` là `test_sandbox_isolation` — **ĐÃ CHỐT GIỮ**, đừng đề xuất bỏ.
 - Số test và thời gian đo từng đợt: `docs/VAN-HANH.md`.
