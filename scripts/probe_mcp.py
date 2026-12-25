@@ -242,7 +242,7 @@ def mcp_list(exe: str) -> dict:
     try:
         p = subprocess.run([exe, "mcp", "list"], capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120,
-                           cwd=str(_REPO), env=cc.cli_env())
+                           cwd=str(_REPO), env=cc.connector_env())
         raw = ((p.stdout or "") + (p.stderr or "")).strip()
         return {"rc": p.returncode, "elapsed_s": time.time() - t0, "lines": raw.splitlines()}
     except Exception as e:

@@ -104,6 +104,10 @@
   bị "revoked"). `.env` KHÔNG đồng bộ ⇒ token hỏng thì sửa TỪNG máy (⇄): `--check` báo `revoked`/
   `expired` ⇒ `claude setup-token` (desktop gọi `C:\Users\admin\.local\bin\claude.exe`, exe ghim trong
   `.env`) → thay dòng trong `.env` → `--check` phải ra `"ok": true` + `"authMethod": "oauth_token"`.
+  ⚠️ Token này KHÔNG mang connector claude.ai (SSI, DNSE, TCBS, Finhay). Từ 25/12 code tự tách: phần viết
+  chữ dùng token, lượt connector bỏ token và dùng phiên đăng nhập ⇒ 🖥️ desktop cần CẢ HAI. Phiên đăng nhập
+  đã tự hết hạn hai lần (04/12, 09/12); hết thì mất phần connector, brief vẫn chạy. Đăng nhập lại:
+  `C:\Users\admin\.local\bin\claude.exe auth login`, kiểm bằng `connector_auth` trong `--check`.
   **KHÔNG nhận dạng bằng đường dẫn hay tên venv**
   — cả hai đều `C:\vnstock`, và venv đổi theo TÀI KHOẢN đăng nhập chứ không
   theo máy (desktop in `\admin\`, phát trước in `\Administrator\`). Dấu hiệu

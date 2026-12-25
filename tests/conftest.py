@@ -139,6 +139,7 @@ def _no_claude_cli_anywhere(monkeypatch):
               "VNSTOCK_CLAUDE_CLI_FALLBACK_MODEL", _vcc.MCP_SETTING_SOURCES_ENV):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VNSTOCK_CLAUDE_CLI_EXE", "/nonexistent/claude-hermetic")
+    monkeypatch.setattr(_vcc, "connector_login_problem", lambda exe: None)     # hỏi `claude auth status` thật
     monkeypatch.delenv("VNSTOCK_BRIEF_CLI_EXE", raising=False)
     _vcc.reset_dead_memo()
     yield

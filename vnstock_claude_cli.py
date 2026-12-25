@@ -181,6 +181,41 @@ def cli_env() -> dict:
     return env
 
 
+# Token `claude setup-token` KHÔNG lấy được connector claude.ai, và có một trong ba biến này thì CLI
+# cũng không dùng phiên đăng nhập (tài liệu Claude Code, trang Authentication + MCP). 🖥️ dùng token từ
+# 09/12 ⇒ tới 25/12 mọi lượt SSI/DNSE/TCBS/Finhay thấy 0 tool, trong khi brief vẫn chạy tốt.
+_HIDES_CONNECTORS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY")
+
+
+def connector_env() -> dict:
+    """Môi trường cho lượt gọi connector: `cli_env` bỏ token, để CLI dùng phiên `claude auth login`."""
+    return {k: v for k, v in cli_env().items() if k not in _HIDES_CONNECTORS}
+
+
+def auth_status(exe: str, env: dict) -> dict:
+    """`claude auth status` (không gọi model). Không đọc được ⇒ {"raw"/"error": …}. Không ném."""
+    try:
+        p = subprocess.run([exe, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, cwd=str(_REPO), env=env)
+    except Exception as e:                                             # noqa: BLE001
+        return {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+    raw = (p.stdout or "").strip() or (p.stderr or "").strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    return data if isinstance(data, dict) else {"raw": raw[:200], "rc": p.returncode}
+
+
+def connector_login_problem(exe: str) -> "str | None":
+    """Lý do chắc chắn không có connector (chưa đăng nhập), None = cứ gọi. Hỏi trước vì một lượt gọi
+    không thấy connector vẫn tốn ~$0,12."""
+    if auth_status(exe, connector_env()).get("loggedIn") is False:
+        return ("máy này chưa đăng nhập claude.ai nên không có connector (token trong .env không mang "
+                "theo connector) — chạy `claude auth login` một lần")
+    return None
+
+
 def repo_context_wanted() -> bool:
     return _env("VNSTOCK_CLAUDE_CLI_REPO_CONTEXT").lower() not in ("", *_OFF)
 
@@ -457,7 +492,7 @@ def run_stream_json(cmd: list, stdin_text: str, timeout_s: int, *,
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                errors="replace", cwd=cwd or str(_REPO), env=cli_env())
+                                errors="replace", cwd=cwd or str(_REPO), env=connector_env())
     except OSError as e:
         return [], f"không chạy được: {type(e).__name__}: {str(e)[:120]}", 0.0
     lines: queue.Queue = queue.Queue()
@@ -550,6 +585,24 @@ def result_event(events: list) -> "dict | None":
     return None
 
 
+def _missing_connectors(events: list, allowed: list) -> str:
+    """Câu nói rõ connector nào không có trong phiên (đọc sự kiện `init`); "" = có đủ hoặc không rõ."""
+    init = next((e for e in events or [] if isinstance(e, dict) and e.get("type") == "system"
+                 and e.get("subtype") == "init"), {})
+    if not isinstance(init.get("mcp_servers"), list):
+        return ""
+    have = {str(s.get("name")): str(s.get("status")) for s in init["mcp_servers"] if isinstance(s, dict)}
+    if not have:
+        return "phiên này không có connector nào"
+    for tool in allowed:
+        name = next((n for n in have if tool.startswith(mcp_server_prefix(n))), None)
+        if name is None:
+            return f"phiên này không có connector cần gọi, chỉ có {', '.join(sorted(have))[:200]}"
+        if have[name] not in ("connected", "pending"):
+            return f"connector {name}: {have[name]}"
+    return ""
+
+
 def complete_mcp(user: str, *, system: str, allowed_tools,
                  model: "str | None" = None, timeout_s: int = 300,
                  max_turns: int = 8, exe: "str | None" = None,
@@ -566,6 +619,9 @@ def complete_mcp(user: str, *, system: str, allowed_tools,
         err = ("không tìm thấy lệnh `claude` (Claude Code CLI) trên PATH — cài CLI "
                "+ đăng nhập, hoặc đặt VNSTOCK_CLAUDE_CLI_EXE")
         info["no_exe"] = True
+        _ledger_record(LEDGER_PROVIDER, model, ok=False, error=err)
+        return [], err, info
+    if err := connector_login_problem(exe):
         _ledger_record(LEDGER_PROVIDER, model, ok=False, error=err)
         return [], err, info
     allowed = list(allowed_tools)
@@ -596,7 +652,8 @@ def complete_mcp(user: str, *, system: str, allowed_tools,
     info.setdefault("model", model)
     ok = any(e["text"] is not None and not e["is_error"] for e in ex)
     if not ok and err is None:
-        err = "không có lượt gọi tool nào trả kết quả"
+        err = "; ".join(x for x in ("không có lượt gọi tool nào trả kết quả",
+                                    _missing_connectors(events, allowed)) if x)
     _ledger_record(LEDGER_PROVIDER, info["model"], ok=ok, usage=info.get("usage"),
                    error=None if ok else err)
     return ex, (None if ok else err), info
@@ -614,7 +671,7 @@ def cli_check(probe: bool = True, timeout_s: int = 120) -> dict:
     một probe 1 chữ bằng ĐÚNG cờ/env/cwd của đêm. `ok` chỉ khi probe có chữ."""
     _ensure_env_loaded()
     out: dict = {"ok": False, "exe": None, "exe_source": None, "shim": False,
-                 "version": None, "auth": None, "probe": None,
+                 "version": None, "auth": None, "connector_auth": None, "probe": None,
                  "dead_memo": _DEAD_REASON,
                  "engine": {k: engine_for(k) for k in STEP_ENGINE_ENV}}
     exe = cli_executable()
@@ -630,22 +687,15 @@ def cli_check(probe: bool = True, timeout_s: int = 120) -> dict:
                           "cắt system prompt); từ 12/10 system prompt nhiều dòng đi qua "
                           "--system-prompt-file, nhưng vẫn nên ghim "
                           "VNSTOCK_CLAUDE_CLI_EXE=<…\\.local\\bin\\claude.exe> (bản cài native)")
-    env = cli_env()
-    for key, args in (("version", ["--version"]), ("auth", ["auth", "status"])):
-        try:
-            p = subprocess.run([exe, *args], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=60,
-                               cwd=str(_REPO), env=env)
-            raw = (p.stdout or "").strip() or (p.stderr or "").strip()
-            if key == "auth":
-                try:
-                    out["auth"] = json.loads(raw)
-                except ValueError:
-                    out["auth"] = {"raw": raw[:200], "rc": p.returncode}
-            else:
-                out["version"] = raw.splitlines()[0][:80] if raw else None
-        except Exception as e:
-            out[key] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+    try:
+        p = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, cwd=str(_REPO), env=cli_env())
+        raw = (p.stdout or "").strip() or (p.stderr or "").strip()
+        out["version"] = raw.splitlines()[0][:80] if raw else None
+    except Exception as e:
+        out["version"] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+    out["auth"] = auth_status(exe, cli_env())
+    out["connector_auth"] = auth_status(exe, connector_env())    # chỉ 🖥️ cần: SSI/DNSE/TCBS/Finhay
     if not probe:
         out["ok"] = bool(out["version"])
         return out

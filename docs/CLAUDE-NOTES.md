@@ -7011,6 +7011,21 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🔌 U94. Connector claude.ai chết từ 09/12 vì desktop dùng token setup-token (25/12)
+
+🖥️ 25/12: `exchange-status --probe` và `holdings-feed --probe` đều "không có lượt gọi tool nào trả kết quả". Tài liệu Claude Code
+(trang Authentication, MCP): token `claude setup-token` không lấy được connector claude.ai, và biến env đó thắng phiên đăng nhập.
+Khớp dữ kiện: 07–08/12 `authMethod: claude.ai` thì SSI gọi được, từ 09/12 `oauth_token` thì không. Hỏng theo từ hôm đó, im lặng:
+phái sinh khối ngoại (U88), đối chiếu Finhay của kho tài sản, `mcp_enrich` (U79). Lời khuyên chuyển sang token ngày 09/12 là của
+Claude và đã bỏ sót điểm này.
+
+**Sửa** (`vnstock_claude_cli`): `connector_env()` bỏ token cho riêng lượt connector; `connector_login_problem()` hỏi `claude auth
+status` trước, chưa đăng nhập thì dừng, không tốn ~$0.12; lỗi nói rõ phiên có connector nào; `--check` thêm `connector_auth`.
+Chưa thử được trên máy thật: cloud luôn có sẵn đăng nhập.
+
+**Còn mở:** lịch quyền (`upcoming_events.parquet`) đứng từ 11/12. Đường này chỉ có FHSC đọc được; nguồn lỗi thì giữ file cũ. Chờ lỗi
+thật từ 🖥️ (D5).
+
 # 🧪 U93. Test chỉ chạy trên máy thật đỏ vì HNX-Index dừng (25/12)
 
 🖥️ 25/12: 1 failed / 7,794 passed, `test_compute_session_stats_fetches_eod_history_once_per_day` đòi đủ 4 chỉ số trong khi code

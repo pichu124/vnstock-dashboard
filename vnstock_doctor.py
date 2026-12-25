@@ -1284,7 +1284,8 @@ def check_assets(now: "datetime | None" = None) -> dict:
 
 
 _FIX_FUTURES_MCP = ("🖥️ DESKTOP, ngoài khung pipeline 18:00 → '⏱ TỔNG': python run.py futures-foreign "
-                    "--force (cần Claude Code đăng nhập + connector SSI dưới tài khoản chạy task)")
+                    "--force (connector SSI cần phiên `claude auth login` của tài khoản chạy task; token "
+                    "trong .env chỉ đủ cho brief)")
 
 
 def check_futures_foreign(now: "datetime | None" = None) -> dict:

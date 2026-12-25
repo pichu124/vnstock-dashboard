@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ import pytest
 import vnstock_claude_cli as vcc
 
 _REPO = Path(__file__).resolve().parent.parent
+_LOGIN_PROBLEM = getattr(vcc, "connector_login_problem", None)   # bản thật; conftest thay bằng "đã đăng nhập"
 _ALL_ENVS = ("VNSTOCK_LLM_ENGINE", *vcc.STEP_ENGINE_ENV.values(),
              "VNSTOCK_CLAUDE_CLI_EXE", "VNSTOCK_BRIEF_CLI_EXE",
              "VNSTOCK_CLAUDE_CLI_MODEL", "VNSTOCK_BRIEF_CLI_MODEL",
@@ -420,6 +422,7 @@ def test_cli_check_probe_uses_special_chars_and_flags_shim(monkeypatch):
 
 
 # ─── connector MCP (08/10, U78/U79) ───────────────────────────────────────────
+TCBS_SERVER = "claude.ai TCBS MCP"
 TCBS_OV = "mcp__claude_ai_TCBS_MCP__tcinvest-getTickerOverview"
 
 
@@ -512,6 +515,86 @@ def test_complete_mcp_no_tool_result_is_error(monkeypatch):
     ex, err, info = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
     assert ex == [] and err and info["denials"] == [TCBS_OV]
     assert rows[-1][2] is False
+
+
+# ── 25/12: token setup-token không mang connector claude.ai ⇒ lượt connector dùng phiên đăng nhập ──
+@pytest.mark.parametrize("var", ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"])
+def test_connector_runs_drop_the_credentials_that_hide_connectors(monkeypatch, var):
+    """🖥️ 09–25/12: `.env` có CLAUDE_CODE_OAUTH_TOKEN ⇒ mọi lượt connector (SSI, DNSE, TCBS, Finhay)
+    thấy 0 tool. Lượt chữ (brief) thì vẫn phải dùng token đó."""
+    monkeypatch.setenv(var, "bí mật")
+    monkeypatch.setenv("VNSTOCK_CLAUDE_CLI_API_KEY", "1")
+    seen = {}
+
+    def _popen(cmd, **kw):
+        seen.update(kw["env"])
+        raise OSError("dừng ở đây")
+    monkeypatch.setattr(vcc.subprocess, "Popen", _popen)
+    vcc.run_stream_json(["claude"], "", 5)
+    assert seen and var not in seen
+    assert vcc.cli_env()[var] == "bí mật"
+
+
+def _auth(monkeypatch, stdout):
+    calls = []
+
+    def _run(cmd, **kw):
+        calls.append((cmd, kw["env"]))
+        if isinstance(stdout, Exception):
+            raise stdout
+        return types.SimpleNamespace(stdout=stdout, stderr="", returncode=1)
+    monkeypatch.setattr(vcc.subprocess, "run", _run)
+    monkeypatch.setattr(vcc, "connector_login_problem", _LOGIN_PROBLEM, raising=False)
+    return calls
+
+
+def test_connector_without_a_login_stops_before_paying(monkeypatch):
+    rows = _ledger_spy(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "bí mật")
+    calls = _auth(monkeypatch, '{"loggedIn": false, "authMethod": "none"}')
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: pytest.fail("vẫn gọi model"))
+    ex, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert ex == [] and "claude auth login" in err and "bí mật" not in err
+    assert calls[0][0] == ["claude", "auth", "status"] and "CLAUDE_CODE_OAUTH_TOKEN" not in calls[0][1]
+    assert rows[-1][2] is False
+
+
+@pytest.mark.parametrize("stdout", ['{"loggedIn": true, "authMethod": "claude.ai"}', "", "chữ lạ", "[]",
+                                    OSError("không chạy được")])
+def test_unclear_login_status_never_blocks_the_connector(monkeypatch, stdout):
+    _ledger_spy(monkeypatch)
+    _auth(monkeypatch, stdout)
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: (
+        [_use("a", TCBS_OV, ticker="SHB"), _res("a", "{}"), _final()], None, 1.0))
+    ex, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert err is None and len(ex) == 1
+
+
+@pytest.mark.parametrize("servers,said", [
+    ([], "không có connector nào"),
+    ([{"name": "claude.ai Gmail", "status": "connected"}], "claude.ai Gmail"),
+    ([{"name": TCBS_SERVER, "status": "needs-auth"}], "needs-auth"),
+])
+def test_missing_connector_is_named_in_the_error(monkeypatch, servers, said):
+    _ledger_spy(monkeypatch)
+    init = {"type": "system", "subtype": "init", "mcp_servers": servers}
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: ([init, _final()], None, 1.0))
+    _, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert "không có lượt gọi tool nào" in err and said in err
+
+
+def test_check_reports_the_connector_login_apart_from_the_token(monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "t")
+
+    def _run(cmd, **kw):
+        token = "CLAUDE_CODE_OAUTH_TOKEN" in kw["env"]
+        out = "2.1.322" if "--version" in cmd else json.dumps({"loggedIn": token})
+        return types.SimpleNamespace(stdout=out, stderr="", returncode=0)
+    monkeypatch.setattr(vcc.subprocess, "run", _run)
+    monkeypatch.setattr(vcc, "cli_executable", lambda: "claude")
+    out = vcc.cli_check(probe=False)
+    assert out["auth"] == {"loggedIn": True} and out["connector_auth"] == {"loggedIn": False}
+    assert out["ok"] is True                                  # máy chỉ gửi tin (laptop) không cần connector
 
 
 def test_complete_mcp_without_exe(monkeypatch):
