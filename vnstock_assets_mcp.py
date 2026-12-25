@@ -222,7 +222,10 @@ def _write_all(rows: dict, now: datetime) -> "tuple[int, list]":
 
 
 def _last_run_age_h(now: datetime) -> "float | None":
-    last = (va.read_status().get("mcp") or {}).get("run_at")
+    """Tuổi lượt gần nhất CÓ số. Lượt hỏng không tính: trạng thái nằm trong kho chung, 💻 laptop hỏng
+    lúc 20h từng làm bước đêm 🖥️ tưởng vừa có số mới."""
+    st = va.read_status().get("mcp") or {}
+    last = st.get("run_at") if st.get("status") != "error" else None
     with contextlib.suppress(Exception):
         return (now - datetime.fromisoformat(last)).total_seconds() / 3600 if last else None
     return None

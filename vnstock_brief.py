@@ -1635,7 +1635,8 @@ def _maybe_refresh_events() -> int:
             return 0
         return len(refresh_upcoming(
             tickers=tickers or _events_universe(extra_tickers=_exposure_tickers())))
-    except Exception:
+    except Exception as e:                                             # noqa: BLE001
+        print(f"[events] chưa làm mới được lịch quyền, giữ file cũ ({type(e).__name__})")
         return 0
 
 

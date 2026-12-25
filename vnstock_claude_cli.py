@@ -211,8 +211,7 @@ def connector_login_problem(exe: str) -> "str | None":
     """Lý do chắc chắn không có connector (chưa đăng nhập), None = cứ gọi. Hỏi trước vì một lượt gọi
     không thấy connector vẫn tốn ~$0,12."""
     if auth_status(exe, connector_env()).get("loggedIn") is False:
-        return ("máy này chưa đăng nhập claude.ai nên không có connector (token trong .env không mang "
-                "theo connector) — chạy `claude auth login` một lần")
+        return "chưa đăng nhập claude.ai, chạy `claude auth login` (token trong .env không mang connector)"
     return None
 
 
@@ -695,7 +694,7 @@ def cli_check(probe: bool = True, timeout_s: int = 120) -> dict:
     except Exception as e:
         out["version"] = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
     out["auth"] = auth_status(exe, cli_env())
-    out["connector_auth"] = auth_status(exe, connector_env())    # chỉ 🖥️ cần: SSI/DNSE/TCBS/Finhay
+    out["connector_auth"] = auth_status(exe, connector_env())    # SSI/DNSE/TCBS/Finhay; brief và tin không cần
     if not probe:
         out["ok"] = bool(out["version"])
         return out

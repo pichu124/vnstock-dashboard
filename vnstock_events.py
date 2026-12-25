@@ -55,12 +55,12 @@ def _to_date(v):
 def _fetch_vci_events(ticker: str) -> "pd.DataFrame | None":
     """Sự kiện quyền của một mã: ``Reference().company(t).events()`` (thế hệ 6; tên hàm
     giữ từ thời VCI vì test/chỗ gọi tiêm qua nó). Cột đổi về tên `_extract_upcoming`
-    đọc. None = nguồn lỗi (lỗi vnstock có kiểu) ⇒ chỗ gọi giữ cache cũ của mã."""
-    from vnstock.errors import VnstockError
+    đọc. None = lỗi BẤT KỲ ⇒ chỗ gọi giữ cache cũ của mã: trước 25/12 chỉ bắt lỗi vnstock có kiểu, một mã
+    ném lỗi khác là cả lượt làm mới mất. Chỉ in tên lỗi, vì câu lỗi có thể mang khoá API."""
     from vnstock_auth import get_vnstock
     try:
         df = get_vnstock(ticker).company.events()
-    except VnstockError as e:
+    except Exception as e:                                             # noqa: BLE001
         print(f"  [{ticker}] events lỗi: {type(e).__name__} {getattr(e, 'code', '')}")
         return None
     if df is None:

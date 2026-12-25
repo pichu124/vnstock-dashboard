@@ -105,7 +105,9 @@
   `expired` ⇒ `claude setup-token` (desktop gọi `C:\Users\admin\.local\bin\claude.exe`, exe ghim trong
   `.env`) → thay dòng trong `.env` → `--check` phải ra `"ok": true` + `"authMethod": "oauth_token"`.
   ⚠️ Token này KHÔNG mang connector claude.ai (SSI, DNSE, TCBS, Finhay). Từ 25/12 code tự tách: phần viết
-  chữ dùng token, lượt connector bỏ token và dùng phiên đăng nhập ⇒ 🖥️ desktop cần CẢ HAI. Phiên đăng nhập
+  chữ dùng token, lượt connector bỏ token và dùng phiên đăng nhập ⇒ 🖥️ desktop cần CẢ HAI. 💻 laptop cũng
+  gọi connector (Finhay/SSI cho kho tài sản lúc 9, 11, 14, 16, 20h, `run.py::_assets_hourly`) nên đăng nhập thì có
+  số vàng, dầu, USD trong ngày; không đăng nhập thì tin tức vẫn đủ và bước đêm 🖥️ tự lấy bù. Phiên đăng nhập
   đã tự hết hạn hai lần (04/12, 09/12); hết thì mất phần connector, brief vẫn chạy. Đăng nhập lại:
   `C:\Users\admin\.local\bin\claude.exe auth login`, kiểm bằng `connector_auth` trong `--check`.
   **KHÔNG nhận dạng bằng đường dẫn hay tên venv**

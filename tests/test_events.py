@@ -275,6 +275,36 @@ def test_refresh_keeps_prior_events_when_fetch_fails(tmp_path, monkeypatch):
     assert any(e["ticker"] == "ACB" for e in saved)
 
 
+def test_one_ticker_with_an_untyped_error_does_not_cancel_the_whole_refresh(tmp_path, monkeypatch, capsys):
+    """Lịch quyền 🖥️ đứng từ 11/12 không một dòng log: lỗi ngoài VnstockError ở một mã từng bỏ cả lượt."""
+    import types
+    import vnstock_auth
+    p = tmp_path / "upcoming_events.parquet"
+    monkeypatch.setattr(ev, "UPCOMING_EVENTS_PATH", p)
+    monkeypatch.setattr(ev, "_META", tmp_path)
+
+    def _events(ticker):
+        if ticker == "ACB":
+            raise KeyError("api_key=bí-mật")
+        return pd.DataFrame([{"event_title": "Trả cổ tức tiền mặt 700 VND", "exright_date": "2099-06-15"}])
+    monkeypatch.setattr(vnstock_auth, "get_vnstock", lambda t: types.SimpleNamespace(
+        company=types.SimpleNamespace(events=lambda: _events(t))))
+    out = ev.refresh_upcoming(tickers=["ACB", "SAB"])
+    assert list(out["ticker"]) == ["SAB"] and p.exists()
+    said = capsys.readouterr().out
+    assert "[ACB]" in said and "KeyError" in said and "bí-mật" not in said
+
+
+def test_auto_refresh_says_why_it_failed(tmp_path, monkeypatch, capsys):
+    import vnstock_brief as vb
+    monkeypatch.delenv("VNSTOCK_BRIEF_AUTO_EVENTS", raising=False)
+    monkeypatch.setattr(ev, "UPCOMING_EVENTS_PATH", tmp_path / "nope.parquet")
+    monkeypatch.setattr(ev, "_META", tmp_path)
+    monkeypatch.setattr(ev, "refresh_upcoming", lambda **k: (_ for _ in ()).throw(PermissionError("khoá")))
+    assert vb._maybe_refresh_events() == 0
+    assert "chưa làm mới được lịch quyền" in (said := capsys.readouterr().out) and "PermissionError" in said
+
+
 def test_refresh_clears_event_on_successful_empty_fetch(tmp_path, monkeypatch):
     # A SUCCESSFUL fetch that returns no upcoming events (cancelled/none) must
     # clear that ticker — distinct from a failed (None) fetch which keeps it.

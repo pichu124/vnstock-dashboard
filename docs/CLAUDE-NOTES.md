@@ -7023,8 +7023,13 @@ Claude và đã bỏ sót điểm này.
 status` trước, chưa đăng nhập thì dừng, không tốn ~$0.12; lỗi nói rõ phiên có connector nào; `--check` thêm `connector_auth`.
 Chưa thử được trên máy thật: cloud luôn có sẵn đăng nhập.
 
-**Còn mở:** lịch quyền (`upcoming_events.parquet`) đứng từ 11/12. Đường này chỉ có FHSC đọc được; nguồn lỗi thì giữ file cũ. Chờ lỗi
-thật từ 🖥️ (D5).
+Review tìm thêm: 💻 laptop cũng gọi connector (kho tài sản, 9/11/14/16/20h). Lượt 20h hỏng ghi `run_at` vào kho chung ⇒ `assets-mcp` đêm
+của 🖥️ tưởng vừa có số và bỏ qua. Nay lượt `error` không tính là mới (`_last_run_age_h`).
+
+**Còn mở:** lịch quyền (`upcoming_events.parquet`) đứng từ 11/12. Đường này chỉ có FHSC đọc được; nguồn lỗi thì giữ file cũ. Đã sửa một
+lỗi có thể là nguyên nhân, CHƯA chứng minh: một mã ném lỗi ngoài `VnstockError` là cả lượt mất, và `_maybe_refresh_events` nuốt lỗi không
+in gì. Nay lỗi một mã chỉ bỏ mã đó và luôn có dòng `[events]`. Chờ kết quả D5 từ 🖥️. EIB, SSI: Finhay không có sự kiện quyền nào từ 01/12
+trở đi, SSI không có quyền nào công bố trong 3 tháng (tra 25/12) ⇒ chưa sót ngày nào của hai mã này.
 
 # 🧪 U93. Test chỉ chạy trên máy thật đỏ vì HNX-Index dừng (25/12)
 

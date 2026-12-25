@@ -37,6 +37,7 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 |---|---|---|---|---|
 | D0 | Lấy lại `main` + chạy test (25/12 đã lấy `eb424e1` nhưng 1 test đỏ vì HNX-Index đã dừng; bản sửa: U93) | 🖥️ DESKTOP | **trước 18:00 T2 28/12**, test đỏ là tối đó không có brief | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
 | D0b | Đăng nhập claude.ai cho phần connector (token trong `.env` không mang connector, U94) | 🖥️ DESKTOP | sau D0 | `C:\Users\admin\.local\bin\claude.exe auth login` → `python vnstock_brief_pack.py --check` phải có `connector_auth` với `"loggedIn": true` |
+| L1 | Đăng nhập claude.ai trên laptop để có số vàng, dầu, USD trong ngày (không làm thì tin tức vẫn đủ, desktop lấy bù ban đêm) | 💻 LAPTOP | sau khi lấy code mới | `claude auth login` |
 | D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần; 25/12 chưa đạt vì thiếu D0b) | 🖥️ DESKTOP | sau D0b | `python run.py exchange-status --probe` |
 | D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần; 25/12 chưa đạt vì thiếu D0b) | 🖥️ DESKTOP | sau D0b | `python run.py holdings-feed --probe` |
 | D5 | Lịch quyền đứng từ 11/12: xem nguồn FHSC báo lỗi gì | 🖥️ DESKTOP | lúc nào cũng được | `python vnstock_events.py --tickers SSI EIB` |

@@ -134,6 +134,13 @@ def test_refresh_gates(monkeypatch):
     assert am.refresh(NOW, force=True, collect=boom)["status"] == "disabled"
 
 
+def test_failed_run_is_not_fresh_for_the_nightly_step():
+    """25/12: 💻 laptop chưa đăng nhập claude.ai hỏng lượt 20h ⇒ bước đêm 🖥️ phải chạy, không được coi là mới."""
+    broken = lambda *a: ([], "chưa đăng nhập claude.ai", {})       # noqa: E731
+    assert am.refresh(datetime(2026, 10, 9, 20, 0), force=True, collect=broken)["status"] == "error"
+    assert am.refresh(datetime(2026, 10, 9, 21, 30), stale_h=6, collect=_collect_ok)["status"] == "ok"
+
+
 def test_plan_backfill_small_windows():
     """10/10 🖥️: SJC miếng 3–4 năm/lượt và SBVN 3m vượt trần ~25k token ⇒ "rỗng". Nay mỗi lượt
     ≤1 năm (Finhay) / 1 tháng (SSI), mỗi phiên ≤2 lượt Finhay."""

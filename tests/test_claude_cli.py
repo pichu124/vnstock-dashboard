@@ -583,6 +583,25 @@ def test_missing_connector_is_named_in_the_error(monkeypatch, servers, said):
     assert "không có lượt gọi tool nào" in err and said in err
 
 
+@pytest.mark.parametrize("status", ["connected", "pending"])
+def test_connector_that_is_there_is_not_blamed(monkeypatch, status):
+    """`pending` = đang nối lúc init, tool vẫn gọi được sau đó."""
+    _ledger_spy(monkeypatch)
+    init = {"type": "system", "subtype": "init", "mcp_servers": [{"name": TCBS_SERVER, "status": status}]}
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: ([init, _final()], None, 1.0))
+    _, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert err == "không có lượt gọi tool nào trả kết quả"
+
+
+def test_login_command_survives_the_evening_message_cut(monkeypatch):
+    """Tin tối cắt lý do ở 120 ký tự, sau câu dẫn của bước cờ Sở."""
+    import vnstock_exchange_status as es
+    import vnstock_holdings_note as hn
+    _auth(monkeypatch, '{"loggedIn": false}')
+    why = es.read_answer([], vcc.connector_login_problem("claude"))[2]
+    assert "claude auth login" in hn._grouped([("SSI", why)])
+
+
 def test_check_reports_the_connector_login_apart_from_the_token(monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "t")
 
