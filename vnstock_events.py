@@ -31,6 +31,8 @@ from pathlib import Path
 
 import pandas as pd
 
+import vnstock_source_keys
+
 _META = Path("data_warehouse/_meta")
 UPCOMING_EVENTS_PATH = _META / "upcoming_events.parquet"
 _COLS = ["ticker", "ex_date", "title", "category"]
@@ -72,9 +74,15 @@ def _fetch_vci_events(ticker: str) -> "pd.DataFrame | None":
         df = get_vnstock(ticker).company.events()
     except Exception as e:                                             # noqa: BLE001
         print(f"  [{ticker}] events lỗi: {_why(e)}")
+        ctx = getattr(e, "context", None)
+        if (isinstance(ctx, dict) and ctx.get("source") == "fhsc"
+                and ctx.get("source_code") == "AUTH_KEY_EXPIRED"):
+            vnstock_source_keys.fhsc_answered(expired=True)
         return None
     if df is None:
         return None
+    if df.attrs.get("source") == "fhsc":
+        vnstock_source_keys.fhsc_answered(expired=False)
     return df.rename(columns=_GEN6_EVENT_COLS)
 
 

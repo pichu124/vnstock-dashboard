@@ -38,6 +38,7 @@ import vnstock_holdings as h
 import vnstock_holdings_feed
 import vnstock_holdings_lines as hl
 import vnstock_price_alerts as pa
+import vnstock_source_keys
 import vnstock_vn30
 from vnstock_basis_guard import read_pending
 from vnstock_corp_ratio import event_kind, parse_event, without_repeats
@@ -610,7 +611,8 @@ def _ahead_lines(ctx: _Ctx) -> dict:
     if not cache.exists():
         out["info"] = [f"Chưa có lịch quyền, {miss}"]
     elif (at := date.fromtimestamp(cache.stat().st_mtime)) < ctx.session - timedelta(days=AHEAD_DAYS):
-        out["info"] = [f"Lịch quyền cập nhật lần cuối {at:%d/%m}, {miss}"]
+        why = " (khoá FHSC hết hạn)" if vnstock_source_keys.expired_here() else ""
+        out["info"] = [f"Lịch quyền cập nhật lần cuối {at:%d/%m}{why}, {miss}"]
     return out
 
 

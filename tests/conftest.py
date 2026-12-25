@@ -176,6 +176,17 @@ def _events_meta_to_tmp_anywhere(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_source_key_anywhere(tmp_path, monkeypatch):
+    """Doctor và lượt làm mới lịch quyền đọc khoá FHSC THẬT (biến môi trường, `.env`, keyring) rồi ghi
+    `_meta/source_keys.json` vào kho chung (U96). Mặc định: máy không có khoá, sổ ở tmp."""
+    import vnstock_source_keys as _sk
+    monkeypatch.setattr(_sk, "_META", tmp_path / "_meta_source_keys")
+    monkeypatch.setattr(_sk, "_heard_on", None)
+    monkeypatch.setattr(_sk, "fingerprint", lambda: None)
+    monkeypatch.setattr(_sk, "sent_fingerprint", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _fundamentals_writers_to_tmp_anywhere(tmp_path, monkeypatch):
     """U17 (06/10): test cũ ghi ảnh chụp cơ bản AAA/BBB/CCC vào kho THẬT ba
     tháng liền (08·09·10) vì chỉ chuyển FUND_PATH mà quên FUND_HISTORY_DIR —

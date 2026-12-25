@@ -7011,6 +7011,30 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🔑 U96. Khoá API FHSC hết hạn mỗi 30 ngày, nay được báo trước (26/12)
+
+Khoá FHSC hết hạn 12/12, hai tuần sau mới biết (U94). Khoá mới cũng chỉ sống 30 ngày nên việc này lặp lại mỗi tháng.
+
+**Làm gì:** `vnstock_source_keys` nhớ máy này thấy khoá lần đầu hôm nào. Doctor `source_keys` cảnh báo khi còn ≤7 ngày, và báo
+lỗi khi FHSC từ chối với mã `AUTH_KEY_EXPIRED` lúc làm mới lịch quyền. Hai mức đều tới Telegram qua `run_doctor_diff` có sẵn: từ
+cảnh báo thành lỗi được tính là mục mới nên báo lần nữa, thứ Hai nhắc lại. Tin danh mục ghi thêm "(khoá FHSC hết hạn)" ở dòng lịch
+quyền cũ. Không thêm đường gửi hay công tắc, doctor không gọi mạng.
+
+**Chọn vậy vì:**
+- Thư viện 6.0.0 không cho biết ngày hết hạn, nên đếm từ hôm máy thấy khoá. Khoá tạo trước đó vài ngày thì hạn thật tới sớm hơn,
+  câu cảnh báo nói rõ điều này. Khoá đổi thì dấu sha256 (12 ký tự) đổi, đếm lại từ đầu.
+- Kho chung hai máy, khoá riêng từng máy ⇒ sổ chia theo `COMPUTERNAME`. Sổ đang bị Dropbox khoá thì không ghi đè, kẻo mất phần
+  của máy kia; doctor để mục ở "off", lần khám sau xem lại.
+- Mỗi tiến trình chỉ nghe câu trả lời ĐẦU TIÊN của FHSC trong ngày: cả lượt làm mới đọc keyring và ghi sổ nhiều nhất một lần. Có số
+  trả về thì gỡ dấu hết hạn ghi nhầm, không cần đọc khoá.
+- Thư viện đọc khoá một lần rồi giữ trong bộ nhớ, nên dashboard mở từ trước lúc thay khoá vẫn gửi khoá cũ và bị từ chối. So dấu
+  của khoá vừa gửi với khoá đang cất, lệch thì không ghi, kẻo khoá vừa tạo bị báo hết hạn.
+
+**Còn hở, chấp nhận:** chỉ lượt làm mới lịch quyền ghi dấu hết hạn, khối ngoại và báo cáo tài chính hỏng trước thì phải chờ lượt đó.
+FHSC trả 429 (quá tần suất) trước khi kịp nói hết hạn thì tối đó chưa có dấu, còn phép đếm 30 ngày vẫn cảnh báo.
+💻 laptop không chạy doctor mỗi đêm nên khoá ở đó (nếu có) không được báo trước. Mạng đổi IP (`AUTH_IP_BLOCKED`) không có mức riêng:
+mục "Sự kiện DN" báo sau 3 ngày, chạy lệnh nó gợi ý thì thấy mã lỗi.
+
 # ⏳ U95. 29 test sẽ tự đỏ trong 2027–2028 vì mẫu ghi ngày cứng (25/12)
 
 Đo bằng đồng hồ giả, cả bộ test, có cài vnstock: 05/07/2027 đỏ 1 · 27/12/2027 đỏ 24 · 30/06/2028 đỏ 29 (thêm 4 test đường cong dầu ở

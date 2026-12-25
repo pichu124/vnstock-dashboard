@@ -187,6 +187,8 @@
   `run_doctor_diff` + `notify_note_lost` gọi từ `cmd_all`, `run_watchdog` từ `cmd_news_alert` (💻). Không hàm nào đổi mã thoát
   của bước gọi nó; import cấp module chỉ thư viện chuẩn vì updater/rollup gọi `exit_2_on_crash()`
   trước khi nạp pandas. Hành vi + công tắc: `docs/VAN-HANH.md`.
+- `vnstock_source_keys` — hạn 30 ngày của khoá FHSC (U96): doctor `source_keys` gọi `key_status()`, `vnstock_events` báo
+  `fhsc_answered()`, tin danh mục hỏi `expired_here()`; `_meta/source_keys.json` chỉ giữ dấu sha256 cắt ngắn, không giữ khoá.
 - `vnstock_basis_heal` — bước con `basis-heal` CUỐI `run.py sync` (08/12): sổ cách ly
   có mã ⇒ chạy `rebase_ticker_history.py --whole-series --apply --ticker …` (công cụ
   tự từ chối ca không an toàn, sao lưu, tự kiểm, chỉ xoá khỏi sổ khi sạch) ⇒ mã rời sổ

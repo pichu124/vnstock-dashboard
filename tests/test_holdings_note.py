@@ -1488,6 +1488,20 @@ def test_an_old_or_missing_calendar_is_said(calm):
     assert any("Chưa có lịch quyền" in x for x in _night(calm, force=True)[1])
 
 
+def test_an_old_calendar_names_the_expired_key_but_not_after_it_was_replaced(calm, monkeypatch):
+    import vnstock_source_keys as sk
+    cache = ev._META / ev.UPCOMING_EVENTS_PATH.name
+    old = datetime(2026, 12, 11, 19).timestamp()
+    os.utime(cache, (old, old))
+    monkeypatch.setattr(sk, "fingerprint", lambda: "cũ")
+    sk.fhsc_answered(expired=True)
+    assert ("Lịch quyền cập nhật lần cuối 11/12 (khoá FHSC hết hạn), có thể thiếu ngày không hưởng quyền."
+            in _night(calm)[1])
+    monkeypatch.setattr(sk, "fingerprint", lambda: "mới")
+    assert ("Lịch quyền cập nhật lần cuối 11/12, có thể thiếu ngày không hưởng quyền."
+            in _night(calm, force=True)[1])
+
+
 # ── Cảnh báo giá ─────────────────────────────────────────────────────────────
 
 BOTH_QUIET = "Không mã nào đóng cửa dưới mức cắt lỗ, không cảnh báo giá nào bị chạm."

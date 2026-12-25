@@ -169,6 +169,12 @@ vào chat mặc định, mỗi tin một công tắc (mục dưới):
 - **Doctor sau brief** (🖥️, cuối `all`, không tính `--no-sync`): chỉ mục MỚI xấu đi so với đêm trước; thứ Hai
   nhắc mục còn mở. Mục đã báo phải yên hơn 7 ngày mới báo lại. Sổ riêng `_meta/doctor_alert_state.json` —
   xoá file = lượt sau gửi lại tổng kết đầu tiên.
+  Mục `source_keys` (khoá API FHSC, sống 30 ngày): cảnh báo khi còn ≤7 ngày, lỗi khi FHSC từ chối vì hết hạn. Thay khoá:
+  tạo khoá mới ở https://invest.fhsc.com.vn/tai-khoan (mục Quản lý API, đặt tên tuỳ ý, khai IP của 🖥️), `vnstock keys set fhsc`,
+  `vnstock keys check fhsc` (`FHSC_API_KEY` trong `.env` thắng keyring, có dòng đó thì sửa ở đó), rồi tắt mở lại dashboard vì nó
+  giữ khoá cũ trong bộ nhớ. `AUTH_IP_BLOCKED` = mạng đã đổi IP, khoá chỉ chạy từ IP đã khai: tạo lại khoá với IP mới. Hướng dẫn:
+  https://vnstocks.com/docs/vnstock/v6/tham-khao/lay-khoa-open-api. Sổ `_meta/source_keys.json` ghi theo TỪNG MÁY; xoá file =
+  đếm lại 30 ngày từ lần khám sau.
 - **Probe Claude đầu phát** (🖥️): Claude chết ⇒ báo ngay lúc 18:00; thay token trong `.env` trước bước brief thì
   brief tự dùng token mới. Sửa sau khi brief đã gửi ⇒ `python run.py brief --force` trong tối đó.
 - **Tin danh mục chưa gửi được** (🖥️, cuối `all`, kể cả `--no-sync` và lượt dừng giữa chừng): bước `holdings-note` nổ hoặc

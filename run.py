@@ -771,6 +771,7 @@ def cmd_test(args) -> int:
             "tests/test_vn30_weights.py",
             "tests/test_telegram.py",
             "tests/test_events.py",
+            "tests/test_source_keys.py",      # khoá API FHSC hết hạn sau 30 ngày (U96)
             "tests/test_gtgd_coverage.py",
             "tests/test_hnx_move.py",          # HNX sang HOSE 28/12/2026: ngày nghỉ, biên độ, chỉ số dừng
             "tests/test_brief_pack.py",

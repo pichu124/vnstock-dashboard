@@ -990,6 +990,36 @@ def check_events() -> dict:
                    "python vnstock_events.py" if status != "ok" else "")
 
 
+_KEY_WARN_DAYS = 7
+
+
+def check_source_keys() -> dict:
+    """Khoá FHSC sống 30 ngày; hết hạn 12/12 mà hai tuần không ai biết (U96). Không gọi mạng: chỉ đếm từ hôm
+    máy này thấy khoá lần đầu, và đọc dấu `vnstock_events` ghi lúc FHSC từ chối."""
+    import vnstock_source_keys as keys
+    key, name = "source_keys", "Khoá API FHSC"
+    try:
+        st = keys.key_status()
+    except OSError as e:
+        return _result(key, name, "off", f"{keys.STATE_NAME} đang bị khoá ({type(e).__name__}), lần khám sau xem lại")
+    if st is None:
+        return _result(key, name, "off", "không thấy khoá FHSC trên máy này")
+    fix = ('Tạo khoá mới ở invest.fhsc.com.vn/tai-khoan, mục Quản lý API, chạy "vnstock keys set fhsc" để lưu (nếu '
+           '.env có dòng FHSC_API_KEY thì sửa ở dòng đó), rồi "vnstock keys check fhsc" để thử')
+    left = st["days_left"]
+    if st["expired"]:
+        return _result(key, name, "error",
+                       f"đã hết hạn (FHSC báo ngày {date.fromisoformat(st['expired']):%d/%m}). Lịch quyền, khối ngoại "
+                       "từng mã, báo cáo tài chính, bảng giá trong phiên đang đứng số cũ", fix)
+    if left <= 0:
+        return _result(key, name, "warn", f"đã đủ {keys.KEY_DAYS} ngày từ hôm máy này thấy khoá lần đầu, "
+                                          "nhiều khả năng khoá đã hết hạn", fix)
+    if left <= _KEY_WARN_DAYS:
+        return _result(key, name, "warn", f"còn khoảng {left} ngày là hết hạn (đếm từ hôm máy này thấy khoá lần "
+                                          "đầu, hạn thật có thể sớm hơn vài ngày)", fix)
+    return _result(key, name, "ok", f"còn khoảng {left} ngày, dự kiến hết hạn {st['until']:%d/%m}")
+
+
 def _has_pypdf() -> bool:
     # BaseException chứ không chỉ Exception: pypdf kéo cryptography (native) —
     # bản cài hỏng có thể nổ pyo3 PanicException (kế thừa BaseException, thấy
@@ -2181,7 +2211,8 @@ OFFLINE_CHECKS = [
     check_warehouse, check_market_overview, check_gtgd_coverage, check_screener_stale,
     check_fundamentals, check_macro,
     check_pdf_tooling, check_market_news, check_ticker_news,
-    check_foreign_flow, check_events, check_reports, check_allocation, check_horizons, check_assets,
+    check_foreign_flow, check_events, check_source_keys, check_reports, check_allocation,
+    check_horizons, check_assets,
     check_futures_foreign,
     check_llm_keys, check_env_duplicates, check_llm_ledger, check_telegram, check_tests,
 ]

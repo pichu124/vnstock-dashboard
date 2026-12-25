@@ -1,0 +1,121 @@
+"""Khoá API FHSC của máy này: thấy lần đầu hôm nào, nguồn đã báo hết hạn chưa (U96).
+
+Khoá sống 30 ngày. Hết hạn thì mọi phần chỉ FHSC có (lịch quyền, khối ngoại từng mã, báo cáo tài chính,
+bảng giá trong phiên) đứng số cũ. Doctor đếm ngày và cảnh báo, `vnstock_events` ghi lại lúc nguồn từ chối.
+
+Sổ `_meta/source_keys.json` = `{máy: {"fhsc": {"fp", "first_seen", "expired"}}}`: kho chung hai máy, khoá
+thì mỗi máy một cái. `fp` là sha256 cắt 12 ký tự, chỉ để biết khoá đã đổi. Khoá và mọi đoạn của nó không
+được in, ghi hay đưa vào câu lỗi, nên lỗi ở đây chỉ in TÊN lỗi.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+from datetime import date, timedelta
+from pathlib import Path
+
+_META = Path(__file__).resolve().parent / "data_warehouse" / "_meta"
+STATE_NAME = "source_keys.json"
+KEY_DAYS = 30
+_heard_on: "date | None" = None
+
+
+def _hash(keys) -> str:
+    raw = "\n".join(secret.reveal() for secret in keys.values.values())
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def fingerprint() -> "str | None":
+    """Dấu của khoá ĐANG có hiệu lực (biến môi trường, rồi `.env`, rồi keyring, như thư viện). None = không
+    có khoá hoặc không đọc được."""
+    try:
+        from vnstock_oapi.core import credentials
+        from vnstock_oapi.sources.fhsc import SPEC
+        keys = credentials.load("fhsc", "default", SPEC.credentials)
+        return _hash(keys)
+    except Exception:                                                  # noqa: BLE001
+        return None
+
+
+def sent_fingerprint() -> "str | None":
+    """Dấu của khoá tiến trình này GỬI cho FHSC. Thư viện đọc khoá một lần rồi giữ trong bộ nhớ, nên dashboard
+    mở từ trước lúc thay khoá vẫn gửi khoá cũ. None = không biết."""
+    try:
+        import vnstock_oapi
+        return _hash(vnstock_oapi.source("fhsc").credentials)
+    except Exception:                                                  # noqa: BLE001
+        return None
+
+
+def _machine() -> str:
+    return os.environ.get("COMPUTERNAME") or platform.node() or "?"
+
+
+def _read() -> dict:
+    """File đang bị khoá thì để lỗi bay lên: coi là rỗng rồi ghi lại là xoá mất phần của máy kia."""
+    try:
+        state = json.loads((_META / STATE_NAME).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _mine(state: dict) -> dict:
+    return (state.get(_machine()) or {}).get("fhsc") or {}
+
+
+def _write(state: dict, mine: dict) -> None:
+    from vnstock_parquet_io import write_json_atomic
+    write_json_atomic({**state, _machine(): {"fhsc": mine}}, _META / STATE_NAME)
+
+
+def key_status() -> "dict | None":
+    """`{"expired": ngày nguồn báo hết hạn hoặc None, "days_left", "until"}`; None = máy này không có khoá.
+    Khoá lạ thì bắt đầu đếm từ hôm nay. OSError = sổ đang bị khoá."""
+    fp = fingerprint()
+    if fp is None:
+        return None
+    state, today = _read(), date.today()
+    mine = _mine(state)
+    if mine.get("fp") != fp:
+        mine = {"fp": fp, "first_seen": today.isoformat()}
+        _write(state, mine)
+    until = date.fromisoformat(mine["first_seen"]) + timedelta(days=KEY_DAYS)
+    return {"expired": mine.get("expired"), "days_left": (until - today).days, "until": until}
+
+
+def fhsc_answered(expired: bool) -> None:
+    """FHSC vừa trả lời một lệnh đọc: có số, hoặc từ chối vì khoá hết hạn. Chỉ nghe câu đầu tiên trong ngày
+    của tiến trình, nên cả lượt làm mới đọc khoá và ghi sổ nhiều nhất một lần. Không bao giờ ném lỗi."""
+    global _heard_on
+    today = date.today()
+    if _heard_on == today:
+        return
+    _heard_on = today
+    try:
+        state = _read()
+        mine = _mine(state)
+        if not expired:
+            if mine.pop("expired", None):
+                _write(state, mine)
+            return
+        fp = fingerprint()
+        if sent_fingerprint() not in (None, fp):
+            return                                 # nguồn từ chối khoá cũ, khoá đang cất chưa bị thử
+        if mine.get("fp") != fp:
+            mine = {"fp": fp, "first_seen": today.isoformat()}
+        if fp and not mine.get("expired"):
+            _write(state, {**mine, "expired": today.isoformat()})
+    except Exception as e:                                             # noqa: BLE001
+        print(f"[source-keys] ⚠ không ghi được {STATE_NAME} ({type(e).__name__})")
+
+
+def expired_here() -> bool:
+    """Khoá ĐANG dùng đã bị nguồn báo hết hạn. Vừa thay khoá mà sổ chưa kịp cập nhật thì là False."""
+    try:
+        mine = _mine(_read())
+        return bool(mine.get("expired")) and mine.get("fp") == fingerprint()
+    except Exception:                                                  # noqa: BLE001
+        return False
