@@ -3,9 +3,10 @@
 Khoá sống 30 ngày. Hết hạn thì mọi phần chỉ FHSC có (lịch quyền, khối ngoại từng mã, báo cáo tài chính,
 bảng giá trong phiên) đứng số cũ. Doctor đếm ngày và cảnh báo, `vnstock_events` ghi lại lúc nguồn từ chối.
 
-Sổ `_meta/source_keys.json` = `{máy: {"fhsc": {"fp", "first_seen", "expired"}}}`: kho chung hai máy, khoá
-thì mỗi máy một cái. `fp` là sha256 cắt 12 ký tự, chỉ để biết khoá đã đổi. Khoá và mọi đoạn của nó không
-được in, ghi hay đưa vào câu lỗi, nên lỗi ở đây chỉ in TÊN lỗi.
+Sổ `_meta/source_keys.json` = `{máy: {"fhsc": {dấu: {"first_seen", "expired"}}}}`: kho chung hai máy, khoá
+thì mỗi máy một cái. Mỗi khoá một mục riêng, vì dashboard mở từ trước lúc thay khoá vẫn dùng khoá cũ song
+song với khoá mới. Dấu là sha256 cắt 12 ký tự. Khoá và mọi đoạn của nó không được in, ghi hay đưa vào câu
+lỗi, nên lỗi ở đây chỉ in TÊN lỗi.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from pathlib import Path
 _META = Path(__file__).resolve().parent / "data_warehouse" / "_meta"
 STATE_NAME = "source_keys.json"
 KEY_DAYS = 30
+_KEEP = 3
 _heard_on: "date | None" = None
 
 
@@ -68,7 +70,8 @@ def _mine(state: dict) -> dict:
 
 def _write(state: dict, mine: dict) -> None:
     from vnstock_parquet_io import write_json_atomic
-    write_json_atomic({**state, _machine(): {"fhsc": mine}}, _META / STATE_NAME)
+    latest = sorted(mine.items(), key=lambda item: item[1]["first_seen"])[-_KEEP:]
+    write_json_atomic({**state, _machine(): {"fhsc": dict(latest)}}, _META / STATE_NAME)
 
 
 def key_status() -> "dict | None":
@@ -79,43 +82,40 @@ def key_status() -> "dict | None":
         return None
     state, today = _read(), date.today()
     mine = _mine(state)
-    if mine.get("fp") != fp:
-        mine = {"fp": fp, "first_seen": today.isoformat()}
+    if fp not in mine:
+        mine[fp] = {"first_seen": today.isoformat()}
         _write(state, mine)
-    until = date.fromisoformat(mine["first_seen"]) + timedelta(days=KEY_DAYS)
-    return {"expired": mine.get("expired"), "days_left": (until - today).days, "until": until}
+    until = date.fromisoformat(mine[fp]["first_seen"]) + timedelta(days=KEY_DAYS)
+    return {"expired": mine[fp].get("expired"), "days_left": (until - today).days, "until": until}
 
 
 def fhsc_answered(expired: bool) -> None:
-    """FHSC vừa trả lời một lệnh đọc: có số, hoặc từ chối vì khoá hết hạn. Chỉ nghe câu đầu tiên trong ngày
-    của tiến trình, nên cả lượt làm mới đọc khoá và ghi sổ nhiều nhất một lần. Không bao giờ ném lỗi."""
+    """FHSC vừa trả lời một lệnh đọc: có số, hoặc từ chối vì khoá hết hạn. Ghi cho khoá ĐÃ GỬI. Chỉ nghe câu
+    đầu tiên trong ngày của tiến trình, nên cả lượt làm mới ghi sổ nhiều nhất một lần. Không bao giờ ném lỗi."""
     global _heard_on
     today = date.today()
     if _heard_on == today:
         return
     _heard_on = today
     try:
+        fp = sent_fingerprint() or fingerprint()
+        if fp is None:
+            return
         state = _read()
         mine = _mine(state)
-        if not expired:
-            if mine.pop("expired", None):
-                _write(state, mine)
-            return
-        fp = fingerprint()
-        if sent_fingerprint() not in (None, fp):
-            return                                 # nguồn từ chối khoá cũ, khoá đang cất chưa bị thử
-        if mine.get("fp") != fp:
-            mine = {"fp": fp, "first_seen": today.isoformat()}
-        if fp and not mine.get("expired"):
-            _write(state, {**mine, "expired": today.isoformat()})
+        if expired and "expired" not in mine.get(fp, {}):
+            mine[fp] = {"first_seen": today.isoformat(), **mine.get(fp, {}), "expired": today.isoformat()}
+            _write(state, mine)
+        elif not expired and "expired" in mine.get(fp, {}):
+            del mine[fp]["expired"]
+            _write(state, mine)
     except Exception as e:                                             # noqa: BLE001
         print(f"[source-keys] ⚠ không ghi được {STATE_NAME} ({type(e).__name__})")
 
 
 def expired_here() -> bool:
-    """Khoá ĐANG dùng đã bị nguồn báo hết hạn. Vừa thay khoá mà sổ chưa kịp cập nhật thì là False."""
+    """Khoá ĐANG có hiệu lực đã bị nguồn báo hết hạn. Vừa thay khoá thì là False."""
     try:
-        mine = _mine(_read())
-        return bool(mine.get("expired")) and mine.get("fp") == fingerprint()
+        return "expired" in _mine(_read()).get(fingerprint(), {})
     except Exception:                                                  # noqa: BLE001
         return False

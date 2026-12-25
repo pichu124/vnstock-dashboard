@@ -7022,13 +7022,14 @@ quyền cũ. Không thêm đường gửi hay công tắc, doctor không gọi m
 
 **Chọn vậy vì:**
 - Thư viện 6.0.0 không cho biết ngày hết hạn, nên đếm từ hôm máy thấy khoá. Khoá tạo trước đó vài ngày thì hạn thật tới sớm hơn,
-  câu cảnh báo nói rõ điều này. Khoá đổi thì dấu sha256 (12 ký tự) đổi, đếm lại từ đầu.
+  câu cảnh báo nói rõ điều này. Khoá đổi thì dấu sha256 (12 ký tự) đổi, đếm riêng từ đầu.
 - Kho chung hai máy, khoá riêng từng máy ⇒ sổ chia theo `COMPUTERNAME`. Sổ đang bị Dropbox khoá thì không ghi đè, kẻo mất phần
   của máy kia; doctor để mục ở "off", lần khám sau xem lại.
-- Mỗi tiến trình chỉ nghe câu trả lời ĐẦU TIÊN của FHSC trong ngày: cả lượt làm mới đọc keyring và ghi sổ nhiều nhất một lần. Có số
-  trả về thì gỡ dấu hết hạn ghi nhầm, không cần đọc khoá.
-- Thư viện đọc khoá một lần rồi giữ trong bộ nhớ, nên dashboard mở từ trước lúc thay khoá vẫn gửi khoá cũ và bị từ chối. So dấu
-  của khoá vừa gửi với khoá đang cất, lệch thì không ghi, kẻo khoá vừa tạo bị báo hết hạn.
+- Mỗi tiến trình chỉ nghe câu trả lời ĐẦU TIÊN của FHSC trong ngày: cả lượt làm mới ghi sổ nhiều nhất một lần. Có số trả về thì
+  gỡ dấu hết hạn ghi nhầm.
+- Thư viện đọc khoá một lần rồi giữ trong bộ nhớ, nên dashboard mở từ trước lúc thay khoá vẫn gửi khoá cũ và bị từ chối. ⇒ Sổ
+  giữ mỗi khoá một mục (3 khoá gần nhất) và ghi cho khoá VỪA GỬI: khoá vừa tạo không bị báo hết hạn, số ngày đang đếm của nó cũng
+  không mất. Khoá nằm trong `.env` thì tiến trình cũ thấy khoá cũ ở mọi cách đọc, nên chỉ so "đã gửi" với "đang cất" là không đủ.
 
 **Còn hở, chấp nhận:** chỉ lượt làm mới lịch quyền ghi dấu hết hạn, khối ngoại và báo cáo tài chính hỏng trước thì phải chờ lượt đó.
 FHSC trả 429 (quá tần suất) trước khi kịp nói hết hạn thì tối đó chưa có dấu, còn phép đếm 30 ngày vẫn cảnh báo.

@@ -46,6 +46,10 @@ def _book():
     return json.loads((sk._META / sk.STATE_NAME).read_text(encoding="utf-8"))
 
 
+def _mine():
+    return _book()["PICHU"]["fhsc"]
+
+
 def _count_writes(monkeypatch):
     real, writes = pio.write_json_atomic, []
     monkeypatch.setattr(pio, "write_json_atomic", lambda data, path, **k: writes.append(path) or real(data, path, **k))
@@ -59,7 +63,7 @@ def test_the_count_starts_the_day_this_machine_first_sees_the_key(monkeypatch):
     assert sk.key_status() == {"expired": None, "days_left": 30, "until": date(2027, 1, 25)}
     _on(monkeypatch, date(2027, 1, 20))
     assert sk.key_status()["days_left"] == 5
-    assert _book() == {"PICHU": {"fhsc": {"fp": "aaa", "first_seen": "2026-12-26"}}}
+    assert _book() == {"PICHU": {"fhsc": {"aaa": {"first_seen": "2026-12-26"}}}}
 
 
 def test_a_new_key_restarts_the_count_and_forgets_the_old_expiry(monkeypatch):
@@ -69,7 +73,28 @@ def test_a_new_key_restarts_the_count_and_forgets_the_old_expiry(monkeypatch):
     _on(monkeypatch, date(2026, 12, 28))
     _key(monkeypatch, "bbb")
     assert sk.key_status() == {"expired": None, "days_left": 30, "until": date(2027, 1, 27)}
-    assert _book()["PICHU"]["fhsc"] == {"fp": "bbb", "first_seen": "2026-12-28"}
+    assert _mine()["bbb"] == {"first_seen": "2026-12-28"}
+
+
+def test_a_process_still_on_the_old_key_does_not_reset_the_count_of_the_new_one(monkeypatch):
+    """Khoá trong `.env`: dashboard mở từ trước lúc sửa thấy khoá cũ ở CẢ hai cách đọc."""
+    _key(monkeypatch, "moi")
+    sk.key_status()
+    _on(monkeypatch, date(2027, 1, 10))
+    _key(monkeypatch, "cu")
+    sk.fhsc_answered(expired=True)
+    assert sk.key_status()["expired"] == "2027-01-10"
+    _on(monkeypatch, date(2027, 1, 20))
+    _key(monkeypatch, "moi")
+    assert sk.key_status() == {"expired": None, "days_left": 5, "until": date(2027, 1, 25)}
+
+
+def test_the_book_keeps_only_the_latest_keys(monkeypatch):
+    for month in range(1, 8):
+        _on(monkeypatch, date(2027, month, 1))
+        _key(monkeypatch, f"k{month}")
+        sk.key_status()
+    assert sorted(_mine()) == ["k5", "k6", "k7"]
 
 
 def test_each_machine_keeps_its_own_line_in_the_shared_file(monkeypatch):
@@ -79,8 +104,8 @@ def test_each_machine_keeps_its_own_line_in_the_shared_file(monkeypatch):
     _on(monkeypatch, date(2026, 12, 27))
     _key(monkeypatch, "bbb")
     assert sk.key_status()["expired"] is None
-    assert _book() == {"PICHU": {"fhsc": {"fp": "aaa", "first_seen": "2026-12-26", "expired": "2026-12-26"}},
-                       "CFA-BINHLD-LT": {"fhsc": {"fp": "bbb", "first_seen": "2026-12-27"}}}
+    assert _book() == {"PICHU": {"fhsc": {"aaa": {"first_seen": "2026-12-26", "expired": "2026-12-26"}}},
+                       "CFA-BINHLD-LT": {"fhsc": {"bbb": {"first_seen": "2026-12-27"}}}}
 
 
 def test_without_a_key_nothing_is_written(monkeypatch):
@@ -121,7 +146,7 @@ def test_only_a_short_hash_of_the_key_is_ever_kept_or_printed(monkeypatch, capsy
     sk.fhsc_answered(expired=True)
     said = json.dumps(doc.check_source_keys(), ensure_ascii=False) + capsys.readouterr().out
     assert asked[0] == ("fhsc", "default", ("trường khoá",))
-    assert _book()["PICHU"]["fhsc"]["fp"] == _hash(KEY)
+    assert list(_mine()) == [_hash(KEY)]
     stored = (sk._META / sk.STATE_NAME).read_text(encoding="utf-8")
     assert KEY[:6] not in stored and KEY[:6] not in said
 
@@ -190,7 +215,7 @@ def test_a_refresh_refused_for_an_expired_key_marks_it_once(monkeypatch, calenda
     monkeypatch.setattr(sk, "fingerprint", lambda: reads.append(1) or "aaa")
     _source(monkeypatch, _refuse())
     ev.refresh_upcoming(tickers=["SSI", "FPT", "VCB"])
-    assert _book()["PICHU"]["fhsc"] == {"fp": "aaa", "first_seen": "2026-12-26", "expired": "2026-12-26"}
+    assert _mine() == {"aaa": {"first_seen": "2026-12-26", "expired": "2026-12-26"}}
     assert len(reads) == 1 and [p.name for p in writes].count(sk.STATE_NAME) == 1
 
 
@@ -212,7 +237,7 @@ def test_the_first_day_it_was_refused_stays(monkeypatch, calendar):
     _on(monkeypatch, date(2026, 12, 29))
     writes = _count_writes(monkeypatch)
     ev.refresh_upcoming(tickers=["SSI"])
-    assert _book()["PICHU"]["fhsc"]["expired"] == "2026-12-26"
+    assert _mine()["aaa"]["expired"] == "2026-12-26"
     assert sk.STATE_NAME not in [p.name for p in writes]
 
 
@@ -224,19 +249,27 @@ def test_other_refusals_say_nothing_about_the_key(monkeypatch, calendar, refusal
     assert not (sk._META / sk.STATE_NAME).exists()
 
 
-def test_an_answer_from_fhsc_clears_a_wrong_mark_without_reading_the_key(monkeypatch, calendar):
+def test_an_answer_from_fhsc_clears_a_wrong_mark(monkeypatch, calendar):
     _key(monkeypatch, "aaa")
     sk.fhsc_answered(expired=True)
     _on(monkeypatch, date(2026, 12, 27))
-    reads, writes = [], _count_writes(monkeypatch)
-    monkeypatch.setattr(sk, "fingerprint", lambda: reads.append(1) or "aaa")
+    writes = _count_writes(monkeypatch)
     _source(monkeypatch, _from("ssi"))
     ev.refresh_upcoming(tickers=["SSI", "FPT"])
-    assert _book()["PICHU"]["fhsc"]["expired"] == "2026-12-26"           # nguồn khác trả lời: chưa biết gì về FHSC
+    assert _mine()["aaa"]["expired"] == "2026-12-26"           # nguồn khác trả lời: chưa biết gì về FHSC
     _source(monkeypatch, _from("fhsc"))
     ev.refresh_upcoming(tickers=["SSI", "FPT"])
-    assert _book()["PICHU"]["fhsc"] == {"fp": "aaa", "first_seen": "2026-12-26"}
-    assert reads == [] and [p.name for p in writes].count(sk.STATE_NAME) == 1
+    assert _mine() == {"aaa": {"first_seen": "2026-12-26"}}
+    assert [p.name for p in writes].count(sk.STATE_NAME) == 1
+
+
+def test_an_answer_to_the_new_key_leaves_the_mark_on_the_old_one(monkeypatch):
+    _key(monkeypatch, "cu")
+    sk.fhsc_answered(expired=True)
+    _on(monkeypatch, date(2026, 12, 27))
+    _key(monkeypatch, "moi")
+    sk.fhsc_answered(expired=False)
+    assert _mine()["cu"]["expired"] == "2026-12-26" and not sk.expired_here()
 
 
 def test_a_healthy_night_writes_nothing(monkeypatch, calendar):
@@ -335,4 +368,4 @@ def test_a_half_written_book_is_started_again(monkeypatch):
     sk._META.mkdir(parents=True)
     (sk._META / sk.STATE_NAME).write_text('{"PICHU": {"fh', encoding="utf-8")
     assert doc.check_source_keys()["status"] == "ok"
-    assert _book() == {"PICHU": {"fhsc": {"fp": "aaa", "first_seen": "2026-12-26"}}}
+    assert _book() == {"PICHU": {"fhsc": {"aaa": {"first_seen": "2026-12-26"}}}}
