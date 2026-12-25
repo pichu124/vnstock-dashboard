@@ -11,13 +11,12 @@ import inspect
 import json
 import os
 import sys
-from datetime import date, datetime
+import types
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
 import pytest
-
-from tests.conftest import needs_vnstock
 
 
 def test_module_imports_without_streamlit():
@@ -154,12 +153,21 @@ def test_watchlist_reread_failure_writes_nothing(tmp_path, click):
 
 # ── Thống kê phiên: fragment chạy mỗi 30s ở tab mặc định ⇒ không tải lại EOD / ghi lại file ──
 
-def _count_eod_fetches(monkeypatch, frames):
-    """Thay `vnstock.Market` (thế hệ 6) bằng bản giả đếm lượt gọi trade_history chỉ số
-    (lượt mạng thật)."""
-    import pandas as pd
-    import vnstock
+def _set_today(monkeypatch, ss, day):
+    class _Today(date):
+        @classmethod
+        def today(cls):
+            return cls.fromordinal(day.toordinal())
 
+    monkeypatch.setattr(ss, "date", _Today)
+
+
+def _count_eod_fetches(monkeypatch, frames, day):
+    """Gói `vnstock` giả đếm lượt gọi trade_history chỉ số (lượt mạng thật), hôm nay = `day`.
+
+    Giả CẢ gói, không chỉ `Market`: bản cũ bị bỏ qua ở mọi máy không cài vnstock (CI, cloud), nên
+    việc HNX-Index dừng ngày 24/12/2026 chỉ làm đỏ test ở máy thật."""
+    import vnstock_auth
     import vnstock_session_stats as ss
     calls = []
 
@@ -175,46 +183,46 @@ def _count_eod_fetches(monkeypatch, frames):
         def index(self, symbol):
             return _Index(symbol)
 
-    monkeypatch.setattr(vnstock, "Market", _Market)
-    bars = pd.DataFrame({"time": pd.to_datetime([f"{date.today()} 09:15"]), "volume": [1_000_000]})
+    pkg, errors = types.ModuleType("vnstock"), types.ModuleType("vnstock.errors")
+    pkg.Market, pkg.errors, errors.VnstockError = _Market, errors, type("VnstockError", (Exception,), {})
+    monkeypatch.setitem(sys.modules, "vnstock", pkg)
+    monkeypatch.setitem(sys.modules, "vnstock.errors", errors)
+    monkeypatch.setattr(vnstock_auth, "ensure_api_key", lambda: False)
+    _set_today(monkeypatch, ss, day)
+    bars = pd.DataFrame({"time": pd.to_datetime([f"{day} 09:15"]), "volume": [1_000_000]})
     monkeypatch.setattr(ss, "_fetch_intraday_volume", lambda *a, **k: bars)
     monkeypatch.setattr(ss, "_PRICE_HISTORY_CACHE", {}, raising=False)
     return ss, calls
 
 
-def _eod_frame(_symbol):
-    import pandas as pd
-    return pd.DataFrame({"trading_date": [date.today().isoformat()],
-                         "total_value": [2.0e13], "total_volume": [8.0e8]})
+_WITH_HNX = ["HNXINDEX", "UPCOMINDEX", "VN30", "VNINDEX"]
 
 
-@needs_vnstock
-def test_compute_session_stats_fetches_eod_history_once_per_day(monkeypatch):
-    ss, calls = _count_eod_fetches(monkeypatch, _eod_frame)
+@pytest.mark.parametrize("day,symbols", [
+    (date(2026, 12, 22), _WITH_HNX),            # HNX-Index còn tính (hôm sau 23/12 cũng còn)
+    (date(2026, 12, 24), _WITH_HNX[1:]),        # HNX nghỉ chuyển sàn
+    (date(2026, 12, 28), _WITH_HNX[1:]),        # HNX-Index đã dừng tính
+])
+def test_compute_session_stats_fetches_eod_history_once_per_day(monkeypatch, day, symbols):
+    n = len(symbols)
+    ss, calls = _count_eod_fetches(monkeypatch, lambda _symbol: pd.DataFrame(
+        {"trading_date": [day.isoformat()], "total_value": [2.0e13], "total_volume": [8.0e8]}), day)
     first = ss.compute_session_stats()
     second = ss.compute_session_stats()
     assert second == first                                    # kết quả số không đổi
     assert first["9h-10h"]["VNINDEX"] == {"vol": 1_000_000, "gtgd": 25.0, "gtgd_per_vol": 25_000,
                                           "status": "estimate"}   # calibration từ EOD giả
-    assert sorted(calls) == sorted(ss._PRICE_HISTORY_SYMBOL.values())   # 4 lượt, không phải 8
-
-    class _Tomorrow(date):
-        @classmethod
-        def today(cls):
-            return cls.fromordinal(date.today().toordinal() + 1)
-
-    monkeypatch.setattr(ss, "date", _Tomorrow)
+    assert sorted(calls) == symbols                           # mỗi chỉ số MỘT lượt, không phải hai
+    _set_today(monkeypatch, ss, day + timedelta(days=1))
     ss.compute_session_stats()
-    assert len(calls) == 8                                    # sang ngày mới thì tải lại
+    assert len(calls) == 2 * n                                # sang ngày mới thì tải lại
     monkeypatch.setattr(ss, "_PRICE_HISTORY_TTL_S", 0)
     ss.compute_session_stats()
-    assert len(calls) == 12                                   # hết TTL (EOD đăng giữa ngày) ⇒ tải lại
+    assert len(calls) == 3 * n                                # hết TTL (EOD đăng giữa ngày) ⇒ tải lại
 
 
-@needs_vnstock
 def test_eod_history_failure_is_not_cached(monkeypatch):
-    import pandas as pd
-    ss, calls = _count_eod_fetches(monkeypatch, lambda s: pd.DataFrame())
+    ss, calls = _count_eod_fetches(monkeypatch, lambda s: pd.DataFrame(), date(2026, 12, 28))
     ss.compute_session_stats()
     n = len(calls)
     ss.compute_session_stats()

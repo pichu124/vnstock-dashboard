@@ -95,7 +95,7 @@
 - ⚠️ HAI MÁY: desktop `PICHU` (task Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) · laptop
   `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11 — `-OnlyNewsAlert`; Claude CLI qua
   `CLAUDE_CODE_OAUTH_TOKEN` trong `.env`; KHÔNG được bật VPN công ty — Anthropic chặn 403).
-  Laptop KHÔNG có `.venv_6x`: task gọi `C:\Users\Administrator\.venv\Scripts\python.exe`, user
+  Laptop: từ 25/12 có thư mục `.venv_6x` (kích hoạt được, chưa rõ cài gì), nhưng task vẫn gọi `C:\Users\Administrator\.venv\Scripts\python.exe`, user
   `Administrator`, cwd `C:\vnstock` (đo 09/12 bằng `Get-ScheduledTask`) ⇒ lệnh giao cho laptop gọi
   THẲNG python đó, đừng đưa lệnh kích hoạt `.venv_6x` của desktop. Token hết hạn/bị thu hồi ⇒
   `claude setup-token` rồi thay giá trị trong `.env` — `/login` không đủ vì biến env thắng.

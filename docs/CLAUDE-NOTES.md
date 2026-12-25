@@ -7011,6 +7011,16 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🧪 U93. Test chỉ chạy trên máy thật đỏ vì HNX-Index dừng (25/12)
+
+🖥️ 25/12: 1 failed / 7,794 passed, `test_compute_session_stats_fetches_eod_history_once_per_day` đòi đủ 4 chỉ số trong khi code
+đúng ra đã bỏ HNX từ 24/12. Code đúng, test ghim con số cũ. Test gắn `needs_vnstock` nên cloud và CI bỏ qua: cả lượt giả đồng
+hồ 04/01 và 29/03/2027 trước khi merge cũng không thấy. Nay test giả cả gói `vnstock`, chạy ở mọi máy, đủ ba giai đoạn.
+
+**Cách soát nhóm test bị bỏ qua ở cloud** (`vnstocks.com` đã được phép): venv riêng `--system-site-packages`, rồi
+`pip install --extra-index-url https://vnstocks.com/api/packages vnstock==6.0.0 vnstock-oapi==0.1.1` ⇒ 0 skipped. Làm bước này
+trước khi giao bản mới cho 🖥️. Với đồng hồ giả 28/12, 29/12/2026, 04/01, 28/01, 01/03, 05/07/2027: chỉ đúng test này đỏ.
+
 # 📒 U92. DANH MỤC GÓI 2 — hạn quyền mua, cảnh báo giá mỗi tối, nội bộ đăng ký bán, cổ phiếu ở giữa (24/12)
 
 Nối vào tin tối và trang Danh mục của gói 1 (U91). Nguồn quyền mua và nội bộ `vnstock_holdings_feed.py` (connector SSI), câu chữ

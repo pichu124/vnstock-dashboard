@@ -35,9 +35,9 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| D0 | Lấy `main` mới + chạy test (gồm luôn H1 dưới) | 🖥️ DESKTOP | trước 18:00 ngày làm việc kế | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
-| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần) | 🖥️ DESKTOP | sau D0 | `python run.py exchange-status --probe` |
-| D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần) | 🖥️ DESKTOP | sau D0 | `python run.py holdings-feed --probe` |
+| D0 | Lấy lại `main` + chạy test (25/12 đã lấy `eb424e1` nhưng 1 test đỏ vì HNX-Index đã dừng; bản sửa: U93) | 🖥️ DESKTOP | **trước 18:00 T2 28/12**, test đỏ là tối đó không có brief | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
+| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần) | 🖥️ DESKTOP | lúc nào cũng được (code đã có từ 25/12) | `python run.py exchange-status --probe` |
+| D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần) | 🖥️ DESKTOP | lúc nào cũng được (code đã có từ 25/12) | `python run.py holdings-feed --probe` |
 | D3 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | sau D1, D2 | `python run.py holdings-note --dry-run` |
 | D4 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau D0 | — |
 
@@ -64,7 +64,7 @@ Chi tiết và lý do: `docs/CLAUDE-NOTES.md` mục **U89**. Những thứ bạn
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
 | ✅ R1 | Merge nhánh + test đầy đủ | 🖥️ DESKTOP | xong 23/12 (6,814 passed) | — |
-| R2 | Merge nhánh (cần cho đèn canh + tin giờ) | 💻 LAPTOP | lúc nào cũng được | `git fetch origin main` → `git merge origin/main` |
+| ✅ R2 | Merge nhánh (cần cho đèn canh + tin giờ) | 💻 LAPTOP | xong 25/12 (`eb424e1`, `--check` ok) | — |
 | R3 | Soi đêm đầu | 🖥️ DESKTOP | sáng hôm sau R1 | `Select-String -Path run_daily.log -Pattern 'ops-alert','hard failure','no_fill','không khớp' -Encoding UTF8 \| Select-Object -Last 15` |
 | R4 | Muốn chấm lại chiến lược ngay, không chờ đêm | 🖥️ DESKTOP | ngoài giờ pipeline | `python vnstock_train.py --strategy-only --tier both` |
 
