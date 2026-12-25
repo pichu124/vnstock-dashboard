@@ -7041,10 +7041,21 @@ Chưa thử được trên máy thật: cloud luôn có sẵn đăng nhập.
 Review tìm thêm: 💻 laptop cũng gọi connector (kho tài sản, 9/11/14/16/20h). Lượt 20h hỏng ghi `run_at` vào kho chung ⇒ `assets-mcp` đêm
 của 🖥️ tưởng vừa có số và bỏ qua. Nay lượt `error` không tính là mới (`_last_run_age_h`).
 
-**Còn mở:** lịch quyền (`upcoming_events.parquet`) đứng từ 11/12. Đường này chỉ có FHSC đọc được; nguồn lỗi thì giữ file cũ. Đã sửa một
-lỗi có thể là nguyên nhân, CHƯA chứng minh: một mã ném lỗi ngoài `VnstockError` là cả lượt mất, và `_maybe_refresh_events` nuốt lỗi không
-in gì. Nay lỗi một mã chỉ bỏ mã đó và luôn có dòng `[events]`. Chờ kết quả D5 từ 🖥️. EIB, SSI: Finhay không có sự kiện quyền nào từ 01/12
-trở đi, SSI không có quyền nào công bố trong 3 tháng (tra 25/12) ⇒ chưa sót ngày nào của hai mã này.
+**🖥️ 26/12 sau khi đăng nhập:** cờ Sở, quyền mua + nội bộ, phái sinh khối ngoại (67 dòng, tới 25/12) đều lấy được ⇒ đúng nguyên nhân.
+
+**Lịch quyền đứng từ 11/12 là chuyện khác: khoá API FHSC hết hạn.** 🖥️ 26/12, đoạn dò in câu lỗi gốc: HTTP 401 `AUTH_KEY_EXPIRED`, "API key
+expired at 2026-12-12T01:56:33Z. API keys are valid for 30 days". Khoá tạo 12/11 lúc chuyển sang thế hệ 6. Thư viện không biết mã này nên
+ghi chung `SourceError VNSTOCK_SOURCE_ERROR` (HTTP 5xx mới là `VNSTOCK_SOURCE_UNAVAILABLE`), còn log của ta bỏ mất mã gốc ⇒ hai tuần không ai
+biết. Đoán hôm 25/12 (một mã lỗi làm hỏng cả lượt) là SAI, vá đó vẫn giữ.
+
+Phần chỉ có FHSC đọc được với `VNSTOCK_SOURCE=dnse,fhsc`, phải hỏng cùng từ 12/12 (tra bảng nguồn của thư viện, chưa đo từng phần
+trên 🖥️): `company.events` (lịch quyền), `equity.screener` (NN ròng từng mã), `Fundamental().equity` (cả bốn báo cáo), `equity.quote`
+(bảng giá cổ phiếu trong phiên), `company.listing` / `shareholders` (free-float). Giá ngày đi DNSE nên không ảnh hưởng.
+
+**Sửa:** `_why()` in `source`, `http_status`, `source_code`, không in câu lỗi vì có thể mang khoá. CLI thôi in "✅ Đã lưu" khi chưa ghi gì
+(`attrs["saved"]`, exit 1). Thay khoá: tạo khoá mới ở cổng FHSC rồi `vnstock keys set fhsc` (khoá trong `.env` hay biến môi trường thắng
+keyring). `vnstock` 6.0.4 + `vnstock-oapi` 0.1.5 biết khoá FHSC sống 30 ngày (`key_valid_days`), nhưng vẫn chưa nhận ra mã này. EIB, SSI:
+Finhay không có sự kiện quyền nào từ 01/12 trở đi (tra 25/12) ⇒ chưa sót ngày nào của hai mã này.
 
 # 🧪 U93. Test chỉ chạy trên máy thật đỏ vì HNX-Index dừng (25/12)
 

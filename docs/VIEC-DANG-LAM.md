@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 24/12/2026 — **mục đầu "📒 24/12": danh mục gói 1 + 2 đã vào `main`, còn 🖥️ D0–D3; mục "🔁 24/12": HNX sang HOSE, lấy `main` mới (🖥️ H1).** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 26/12/2026 — **mục đầu "📒 24/12": còn 🖥️ D5 (khoá FHSC hết hạn), D4, 💻 L1; mục "🔁 24/12": còn H2.** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -26,7 +26,7 @@ desktop). **Phiên hiện tại: 🖥️ DESKTOP** (user báo 14/10 chiều, đ�
 
 # 🔴 CÒN PHẢI LÀM
 
-## 📒 24/12: danh mục gói 1 + gói 2 (ĐÃ VÀO `main`, còn lấy về 🖥️)
+## 📒 24/12: danh mục gói 1 + gói 2 (🖥️ đã chạy bản mới 26/12, còn D4, D5)
 
 Mỗi tối sau brief có thêm một tin Telegram **Danh mục** tối đa 10 dòng: mã thủng mức cắt lỗ, cảnh báo giá đã chạm, lệnh cần kiểm
 lại, vượt ngưỡng tập trung, hạn quyền mua, người nội bộ đăng ký bán, cờ của Sở, ngày quyền sắp tới. Trang Danh mục có kế hoạch
@@ -35,23 +35,23 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| D0 | Lấy lại `main` + chạy test (25/12 đã lấy `eb424e1` nhưng 1 test đỏ vì HNX-Index đã dừng; bản sửa: U93) | 🖥️ DESKTOP | **trước 18:00 T2 28/12**, test đỏ là tối đó không có brief | `git fetch origin main` → `git merge origin/main` → `python run.py test` |
-| D0b | Đăng nhập claude.ai cho phần connector (token trong `.env` không mang connector, U94) | 🖥️ DESKTOP | sau D0 | `C:\Users\admin\.local\bin\claude.exe auth login` → `python vnstock_brief_pack.py --check` phải có `connector_auth` với `"loggedIn": true` |
+| ✅ D0 | Lấy lại `main` + chạy test | 🖥️ DESKTOP | xong 26/12 (`21417d3`, 7,816 passed) | — |
+| ✅ D0b | Đăng nhập claude.ai cho phần connector (U94) | 🖥️ DESKTOP | xong 26/12, cả ba connector gọi được | — |
 | L1 | Đăng nhập claude.ai trên laptop để có số vàng, dầu, USD trong ngày (không làm thì tin tức vẫn đủ, desktop lấy bù ban đêm) | 💻 LAPTOP | sau khi lấy code mới | `claude auth login` |
-| D1 | Bật cờ của Sở (hỏi thử connector DNSE một lần; 25/12 chưa đạt vì thiếu D0b) | 🖥️ DESKTOP | sau D0b | `python run.py exchange-status --probe` |
-| D2 | Bật hạn quyền mua + nội bộ bán (hỏi thử connector SSI một lần; 25/12 chưa đạt vì thiếu D0b) | 🖥️ DESKTOP | sau D0b | `python run.py holdings-feed --probe` |
-| D5 | Lịch quyền đứng từ 11/12: xem nguồn FHSC báo lỗi gì | 🖥️ DESKTOP | lúc nào cũng được | `python vnstock_events.py --tickers SSI EIB` |
-| D3 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | sau D1, D2 | `python run.py holdings-note --dry-run` |
+| ✅ D1 | Bật cờ của Sở | 🖥️ DESKTOP | xong 26/12, tin tối T2 28/12 bắt đầu có | — |
+| ✅ D2 | Bật hạn quyền mua + nội bộ bán | 🖥️ DESKTOP | xong 26/12, tin tối T2 28/12 bắt đầu có | — |
+| **D5** | **Khoá API FHSC hết hạn 12/12 (khoá sống 30 ngày): tạo khoá mới ở cổng FHSC, cất lại, lấy bù.** Hỏng theo: lịch quyền, NN ròng từng mã, dữ liệu cơ bản, bảng giá trong phiên (U94) | 🖥️ DESKTOP | càng sớm càng tốt, trước 18:00 T2 28/12 | `vnstock keys set fhsc` → `vnstock keys check fhsc` → `python vnstock_events.py` → `python run.py foreign-flow --days 12` |
+| ✅ D3 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | xong 26/12 | — |
 | D4 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau D0 | — |
 
-## 🔁 24/12: HNX sang HOSE (ĐÃ VÀO `main`, còn lấy về từng máy)
+## 🔁 24/12: HNX sang HOSE (🖥️ và 💻 đã có bản mới, còn H2)
 
 Cổ phiếu HNX nghỉ 24–25/12, giao dịch lại trên HOSE từ 28/12 (±7%). Máy nào chưa lấy bản mới thì brief tối 24 và 25/12 sẽ báo nhầm
 "thiếu N mã lớn" và doctor khuyên rebase. **Đừng rebase mã HNX vì hai phiên này.** Chi tiết: `docs/CLAUDE-NOTES.md` U90.
 
 | # | Việc | Máy | Khi nào | Lệnh |
 |---|---|---|---|---|
-| H1 | Lấy `main` mới + chạy test | 🖥️ DESKTOP | gộp vào D0 ở trên | — |
+| ✅ H1 | Lấy `main` mới + chạy test | 🖥️ DESKTOP | xong 26/12 (D0) | — |
 | H2 | Hỏi công ty chứng khoán: lệnh điều kiện/cắt lỗ của mã HNX có bị huỷ không | ○ | trước 28/12 | — |
 
 ## 🔍 23/12: rà toàn app, sửa lỗi (🖥️ ĐÃ MERGE + test xanh 23/12, còn 💻 R2)

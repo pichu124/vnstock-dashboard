@@ -52,16 +52,26 @@ def _to_date(v):
         return None
 
 
+def _why(e: Exception) -> str:
+    """Tên lỗi + nguồn + mã lỗi riêng của nguồn. KHÔNG in câu lỗi: nó có thể mang khoá API."""
+    ctx = getattr(e, "context", None)
+    ctx = ctx if isinstance(ctx, dict) else {}
+    parts = [type(e).__name__, str(getattr(e, "code", None) or "")]
+    parts += [f"{k}={' '.join(str(ctx[k]).split())[:40]}"
+              for k in ("source", "http_status", "source_code") if ctx.get(k) is not None]
+    return " ".join(p for p in parts if p)
+
+
 def _fetch_vci_events(ticker: str) -> "pd.DataFrame | None":
     """Sự kiện quyền của một mã: ``Reference().company(t).events()`` (thế hệ 6; tên hàm
     giữ từ thời VCI vì test/chỗ gọi tiêm qua nó). Cột đổi về tên `_extract_upcoming`
     đọc. None = lỗi BẤT KỲ ⇒ chỗ gọi giữ cache cũ của mã: trước 25/12 chỉ bắt lỗi vnstock có kiểu, một mã
-    ném lỗi khác là cả lượt làm mới mất. Chỉ in tên lỗi, vì câu lỗi có thể mang khoá API."""
+    ném lỗi khác là cả lượt làm mới mất."""
     from vnstock_auth import get_vnstock
     try:
         df = get_vnstock(ticker).company.events()
     except Exception as e:                                             # noqa: BLE001
-        print(f"  [{ticker}] events lỗi: {type(e).__name__} {getattr(e, 'code', '')}")
+        print(f"  [{ticker}] events lỗi: {_why(e)}")
         return None
     if df is None:
         return None
@@ -323,7 +333,8 @@ def refresh_upcoming(
     previously-cached events instead of being dropped — observed an ACB dividend
     vanishing between two same-day runs when a re-fetch hiccupped and overwrote
     the good cache. Only a SUCCESSFUL fetch replaces a ticker's rows (so a
-    cancelled event still clears). Returns the saved DataFrame (may be empty).
+    cancelled event still clears). Returns the saved DataFrame (may be empty);
+    `.attrs["saved"]` chỉ có khi đã ghi file, lượt trắng tay trả lại hàng cũ.
 
     `tickers` là vài mã cũng được: mã khác giữ nguyên hàng cũ. File cũ đang bị khoá thì bỏ cả
     lượt, vì ghi tiếp là lịch của mọi mã khác mất tới lượt làm mới hôm sau.
@@ -421,6 +432,7 @@ def refresh_upcoming(
     if verbose:
         print(f"  → refresh: {refreshed} mã OK, {failed} mã lỗi (giữ cache cũ), "
               f"tổng {len(out)} sự kiện tương lai")
+    out.attrs["saved"] = True
     return out
 
 
@@ -523,17 +535,25 @@ def _check(within: int = 30) -> None:
         print(f"  {e['ex_date']}  {e['ticker']:<6} {e.get('title')}")
 
 
-if __name__ == "__main__":
+def main(argv: "list[str] | None" = None) -> int:
     ap = argparse.ArgumentParser(description="Lịch sự kiện DN sắp tới (GDKHQ)")
     ap.add_argument("--tickers", nargs="+", help="Chỉ refresh các mã này")
     ap.add_argument("--within", type=int, default=30, help="Cửa sổ ngày cho --check")
     ap.add_argument("--check", action="store_true", help="Xem sự kiện đã cache")
     ap.add_argument("--diag", metavar="TICKER", help="In raw output các method lịch sự kiện cho 1 mã")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     if args.diag:
         diag(args.diag)
     elif args.check:
         _check(args.within)
     else:
-        saved = refresh_upcoming(tickers=args.tickers, verbose=True)
-        print(f"✅ Đã lưu {len(saved)} sự kiện tương lai → {UPCOMING_EVENTS_PATH}")
+        got = refresh_upcoming(tickers=args.tickers, verbose=True)
+        if not got.attrs.get("saved"):
+            print(f"❌ Chưa làm mới được, giữ file cũ: {UPCOMING_EVENTS_PATH}")
+            return 1
+        print(f"✅ Đã lưu {len(got)} sự kiện tương lai → {UPCOMING_EVENTS_PATH}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

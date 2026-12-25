@@ -295,6 +295,42 @@ def test_one_ticker_with_an_untyped_error_does_not_cancel_the_whole_refresh(tmp_
     assert "[ACB]" in said and "KeyError" in said and "bí-mật" not in said
 
 
+def test_a_refused_ticker_names_the_source_and_its_own_code_but_not_the_message(monkeypatch, capsys):
+    """🖥️ 26/12: log chỉ có "SourceError VNSTOCK_SOURCE_ERROR", không biết nguồn nào từ chối vì gì."""
+    import types
+    import vnstock_auth
+
+    class SourceError(Exception):
+        code = "VNSTOCK_SOURCE_ERROR"
+        context = {"source": "fhsc", "operation": "stocks/{symbol}/events", "http_status": 200,
+                   "source_code": "MA_LA\n" + "x" * 200, "action": "khoá bí-mật"}
+
+    def _refuse():
+        raise SourceError("khoá bí-mật")
+    monkeypatch.setattr(vnstock_auth, "get_vnstock", lambda t: types.SimpleNamespace(
+        company=types.SimpleNamespace(events=_refuse)))
+    assert ev._fetch_vci_events("SSI") is None
+    said = capsys.readouterr().out
+    assert "source=fhsc" in said and "http_status=200" in said and "source_code=MA_LA" in said
+    assert "bí-mật" not in said and said.count("\n") == 1 and len(said) < 200
+
+
+def test_cli_does_not_claim_a_save_when_every_ticker_failed(tmp_path, monkeypatch, capsys):
+    """🖥️ 26/12: "0 mã OK, giữ nguyên file cũ" rồi ngay dưới "✅ Đã lưu 10 sự kiện"."""
+    p = tmp_path / "upcoming_events.parquet"
+    pd.DataFrame([{"ticker": "ACB", "ex_date": "2099-06-15", "title": "Cổ tức", "category": "DIVIDEND"}]
+                 ).to_parquet(p, index=False)
+    monkeypatch.setattr(ev, "UPCOMING_EVENTS_PATH", p)
+    monkeypatch.setattr(ev, "_META", tmp_path)
+    monkeypatch.setattr(ev, "_fetch_vci_events", lambda t: None)
+    assert ev.main(["--tickers", "SSI"]) == 1
+    said = capsys.readouterr().out
+    assert "Đã lưu" not in said and "giữ file cũ" in said
+    monkeypatch.setattr(ev, "_fetch_vci_events", lambda t: pd.DataFrame())
+    assert ev.main(["--tickers", "SSI"]) == 0
+    assert "Đã lưu 1 sự kiện" in capsys.readouterr().out
+
+
 def test_auto_refresh_says_why_it_failed(tmp_path, monkeypatch, capsys):
     import vnstock_brief as vb
     monkeypatch.delenv("VNSTOCK_BRIEF_AUTO_EVENTS", raising=False)
