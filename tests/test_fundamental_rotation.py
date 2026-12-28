@@ -348,8 +348,18 @@ def test_outage_with_workers_cancels_the_rest_of_the_queue(fu, monkeypatch):
 # là MÃ LỖI. Bộ dừng sớm chỉ đếm mã RỖNG nên lượt cứ thế đi hết 1.754 mã (~22 giờ), log chỉ có
 # một dòng ✗ mỗi 3 phút.
 
+class RateLimitError(Exception):
+    """Trùng tên lớp của vnstock: CI không cài vnstock, mà doctor in ra tên lớp này."""
+
+
+@pytest.fixture(autouse=True)
+def _no_real_waiting(monkeypatch):
+    from types import SimpleNamespace          # thay cả module: `time.sleep` là của chung, test khác cần nó thật
+    monkeypatch.setattr("vnstock_ratelimit.time", SimpleNamespace(sleep=lambda s: None))
+
+
 def _refused(t):
-    raise RuntimeError("rate limit không hạ sau 3 lượt chờ: Nguồn báo vượt giới hạn tần suất (429)")
+    raise RateLimitError("Rate limit: nguồn báo vượt giới hạn tần suất (429)")
 
 
 def test_a_source_refusing_every_ticker_stops_the_run(fu, monkeypatch):
@@ -357,7 +367,6 @@ def test_a_source_refusing_every_ticker_stops_the_run(fu, monkeypatch):
         fu.seen.append(t)
         _refused(t)
     monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
-    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
     tickers = [f"T{i:03d}" for i in range(120)]
     fu.update(tickers=tickers, force=True, delay=0.0, workers=1, batch_save=10)
 
@@ -365,42 +374,133 @@ def test_a_source_refusing_every_ticker_stops_the_run(fu, monkeypatch):
     assert "429" in fu.LAST_RUN["aborted"]
     st = _status(fu)
     assert st["aborted"] and st["errors"] == fu.RATE_LIMIT_STREAK and st["running"] is False
-    assert st["source_errors"]                             # doctor đọc được lý do
+    assert st["source_errors"]["RateLimitError"]["count"] == fu.RATE_LIMIT_STREAK   # doctor in tên này
     assert _ledger(fu) == {}                               # lượt sau hỏi lại từ đầu
 
 
-def test_scattered_refusals_do_not_stop_the_run(fu, monkeypatch):
+@pytest.mark.parametrize("answer", [{"pe": 10.0, "roe": 15.0}, {}])       # rỗng thật cũng là trả lời
+def test_refusals_below_the_streak_do_not_stop_the_run(fu, monkeypatch, answer):
     """Chạm trần rồi lại chạy tiếp được là chuyện thường: có mã được trả lời xen giữa thì đếm lại."""
     def _ratios(t):
         fu.seen.append(t)
-        if int(t[1:]) % 4:
+        if t in fu.CANARY_TICKERS:
+            return {"pe": 10.0}
+        if int(t[1:]) % 8:                                # 7 mã bị từ chối, 1 mã được trả lời
             _refused(t)
-        return {} if int(t[1:]) % 8 else {"pe": 10.0, "roe": 15.0}   # rỗng thật cũng là trả lời
+        return dict(answer)
     monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
-    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
     tickers = [f"T{i:03d}" for i in range(80)]
     fu.update(tickers=tickers, force=True, delay=0.0, workers=1)
     assert set(tickers) <= set(fu.seen) and not fu.LAST_RUN["aborted"]
-    assert fu.LAST_RUN["errors"] == 60
+    assert fu.LAST_RUN["errors"] == 70
+    assert set(_ledger(fu)) == set(tickers[::8])          # mã bị từ chối không được đóng dấu
+
+
+def test_other_errors_in_a_row_are_not_refusals(fu):
+    fu.update(tickers=[f"BAD{i:02d}" for i in range(20)] + ["ZZZ"], force=True, delay=0.0, workers=1)
+    assert fu.LAST_RUN["errors"] == 20 and fu.LAST_RUN["ok"] == 1 and not fu.LAST_RUN["aborted"]
+
+
+def test_one_burst_hitting_every_worker_does_not_stop_the_run(fu, monkeypatch):
+    """`--workers 8`: một đợt nghẽn là đủ 8 mã cùng bị từ chối ⇒ ngưỡng phải theo số luồng."""
+    import threading
+    burst_over, refused = threading.Event(), []
+
+    def _ratios(t):
+        if int(t[1:]) < 10:
+            refused.append(t)
+            if len(set(refused)) == 10:
+                burst_over.set()
+            _refused(t)
+        burst_over.wait(5)
+        return {"pe": 10.0, "roe": 15.0}
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    fu.update(tickers=[f"T{i:03d}" for i in range(60)], force=True, delay=0.0, workers=8)
+    assert fu.LAST_RUN["ok"] == 50 and not fu.LAST_RUN["aborted"]
+
+
+@pytest.mark.parametrize("statement", ["_fetch_cash_flow", "_fetch_debt_to_equity"])
+def test_a_refused_side_statement_is_a_refusal_not_a_success(fu, monkeypatch, statement):
+    """Chỉ số có số mà báo cáo phụ bị 429: trước đây tính là OK, đóng dấu, đi hết kho (~22 giờ)."""
+    monkeypatch.setattr(fu, statement, _refused)
+    fu.update(tickers=[f"T{i:03d}" for i in range(120)], force=True, delay=0.0, workers=1)
+    assert "429" in fu.LAST_RUN["aborted"] and len(fu.seen) == fu.RATE_LIMIT_STREAK
+    assert _ledger(fu) == {} and fu.LAST_RUN["ok"] == 0
+
+
+def test_a_live_canary_restarts_the_refusal_count(fu, monkeypatch):
+    """Mã đối chứng có số cũng là nguồn đã trả lời."""
+    def _ratios(t):
+        fu.seen.append(t)
+        if t in fu.CANARY_TICKERS:
+            return {"pe": 10.0}
+        if int(t[1:]) % 8 == 0:
+            _refused(t)
+        fu._note_source_error(Exception("timeout (giả)"))
+        return {}
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    tickers = [f"T{i:03d}" for i in range(120)]
+    fu.update(tickers=tickers, force=True, delay=0.0, workers=1)
+    assert set(tickers) <= set(fu.seen) and not fu.LAST_RUN["aborted"]
+
+
+def test_a_short_queue_refused_entirely_is_not_reported_as_done(fu, monkeypatch, capsys):
+    monkeypatch.setattr(fu, "_fetch_ratios", _refused)
+    assert fu.main(["--tickers", "VCB", "FPT", "--force", "--delay", "0"]) == fu.EXIT_SOURCE_SILENT
+    assert "Done!" not in capsys.readouterr().out
+
+
+def test_ctrl_c_while_the_workers_wind_down_keeps_the_reason(fu, monkeypatch, capsys):
+    """Đã quyết dừng nhưng còn đợi luồng đang ngủ ~3′: phải nói ngay, và bấm Ctrl+C không mất lý do."""
+    from concurrent.futures import ThreadPoolExecutor
+    real = ThreadPoolExecutor.shutdown
+    seen_at_shutdown = {}
+
+    def _interrupted(self, *a, **kw):
+        real(self, *a, **kw)
+        seen_at_shutdown.update(status=_status(fu), out=capsys.readouterr().out)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(ThreadPoolExecutor, "shutdown", _interrupted)
+    monkeypatch.setattr(fu, "_fetch_ratios", _refused)
+    with pytest.raises(KeyboardInterrupt):
+        fu.update(tickers=[f"T{i:03d}" for i in range(60)], force=True, delay=0.0, workers=4)
+    assert "429" in seen_at_shutdown["status"]["aborted"] and "429" in seen_at_shutdown["out"]
+    st = _status(fu)
+    assert "429" in st["aborted"] and st["crashed"] == "KeyboardInterrupt" and st["running"] is False
+
+
+class _KeyExpired(Exception):
+    context = {"source": "fhsc", "http_status": 401, "source_code": "AUTH_KEY_EXPIRED"}
+
+
+@pytest.mark.parametrize("workers", [1, 4])
+def test_an_expired_key_stops_the_run_at_the_first_answer(fu, monkeypatch, workers):
+    """🖥️ 27/12: 20 mã `AUTH_KEY_EXPIRED` rồi FHSC chuyển sang 429 suốt 4 giờ. Khoá chết là chết hẳn."""
+    def _ratios(t):
+        fu.seen.append(t)
+        fu._note_source_error(_KeyExpired("API key expired"))
+        return {}
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    fu.update(tickers=[f"T{i:03d}" for i in range(400)], force=True, delay=0.1, workers=workers)
+    assert "hết hạn" in fu.LAST_RUN["aborted"] and "vnstock keys set fhsc" in fu.LAST_RUN["aborted"]
+    assert len(fu.seen) <= 3 * workers and _ledger(fu) == {}
 
 
 def test_refusals_mixed_with_other_source_errors_still_stop(fu, monkeypatch):
-    """Khoá hết hạn trả 401 (tính là rỗng) xen với 429: không mã nào được trả lời thật."""
+    """Lỗi nguồn khác (tính là rỗng) xen với 429: không mã nào được trả lời thật."""
     def _ratios(t):
         fu.seen.append(t)
         if int(t[1:]) % 2:
             _refused(t)
-        fu._note_source_error(Exception("401 (giả)"))
+        fu._note_source_error(Exception("timeout (giả)"))
         return {}
     monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
-    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
     fu.update(tickers=[f"T{i:03d}" for i in range(120)], force=True, delay=0.0, workers=1)
     assert fu.LAST_RUN["aborted"] and len(set(fu.seen)) == 2 * fu.RATE_LIMIT_STREAK
 
 
 def test_cli_exits_3_when_the_source_refuses(fu, monkeypatch):
     monkeypatch.setattr(fu, "_fetch_ratios", _refused)
-    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
     assert fu.main(["--tickers", *[f"T{i:03d}" for i in range(60)], "--force",
                     "--delay", "0", "--workers", "4"]) == fu.EXIT_SOURCE_SILENT
 
@@ -410,10 +510,12 @@ def test_diag_survives_a_refusing_source(fu, monkeypatch, capsys):
     from types import SimpleNamespace
     import vnstock_auth
     monkeypatch.setattr(vnstock_auth, "get_vnstock", lambda t: SimpleNamespace(finance=SimpleNamespace()))
-    for name in ("_fetch_ratios", "_fetch_cash_flow", "_fetch_debt_to_equity"):
-        monkeypatch.setattr(fu, name, _refused)
+    monkeypatch.setattr(fu, "_fetch_ratios", _refused)
+    monkeypatch.setattr(fu, "_fetch_cash_flow", lambda t: {"operating_cf": 7.0})
+    monkeypatch.setattr(fu, "_fetch_debt_to_equity", _refused)
     fu.diag("VCB")
-    assert capsys.readouterr().out.count("429") >= 3
+    out = capsys.readouterr().out
+    assert out.count("429") == 2 and "'operating_cf': 7.0" in out     # lỗi hàm này không che số hàm kia
 
 
 def test_cli_exits_1_when_the_run_was_stopped(fu, monkeypatch):

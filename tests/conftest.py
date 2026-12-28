@@ -182,6 +182,7 @@ def _no_real_source_key_anywhere(tmp_path, monkeypatch):
     import vnstock_source_keys as _sk
     monkeypatch.setattr(_sk, "_META", tmp_path / "_meta_source_keys")
     monkeypatch.setattr(_sk, "_heard_on", None)
+    monkeypatch.setattr(_sk, "dead_key", None)
     monkeypatch.setattr(_sk, "fingerprint", lambda: None)
     monkeypatch.setattr(_sk, "sent_fingerprint", lambda: None)
 

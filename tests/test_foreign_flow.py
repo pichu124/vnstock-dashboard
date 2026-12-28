@@ -332,3 +332,23 @@ def test_ticker_series_does_not_dig_past_n_sessions_for_an_old_cache(day_cache):
     day_cache(_DAYS[0], -1e9)
     assert ff.ticker_foreign_series("HPG", _DAYS, n=5) == ([], [])
     assert ff.ticker_foreign_series("HPG", _DAYS, n=6)[0] != []
+
+
+def test_an_expired_key_is_asked_once_and_cached_days_are_still_read(tmp_path, monkeypatch):
+    """🖥️ 28/12: khoá FHSC chết mà lượt 20 phiên vẫn hỏi từng phiên ⇒ vài lượt 401 rồi 429, mỗi phiên chờ 61 giây."""
+    pytest.importorskip("vnstock")
+    import vnstock
+    from vnstock.errors import SourceError
+    _cache_on(monkeypatch, tmp_path, today="2026-12-28")
+    (tmp_path / "nn_screener").mkdir(parents=True)
+    _big_board().to_parquet(tmp_path / "nn_screener" / "2026-12-24.parquet", index=False)
+    dead = SourceError("fhsc báo lỗi AUTH_KEY_EXPIRED", source="fhsc", source_code="AUTH_KEY_EXPIRED")
+    other = SourceError("nguồn lỗi", source="fhsc", http_status=502)
+    calls: list = []
+    monkeypatch.setattr(vnstock, "Market", fake_screener_market(
+        {"2026-12-28": other, "2026-12-25": dead, "2026-12-23": _big_board()}, calls))
+    for day in ("2026-12-28", "2026-12-25", "2026-12-23"):
+        with pytest.raises(SourceError):
+            ff.foreign_net_for_date(day)
+    assert calls == ["2026-12-28", "2026-12-25"]          # lỗi khác thì hỏi tiếp, khoá chết thì thôi hẳn
+    assert len(ff.foreign_net_for_date("2026-12-24")) == 300

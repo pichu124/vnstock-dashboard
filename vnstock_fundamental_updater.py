@@ -54,6 +54,7 @@ from rich.progress import (BarColumn, MofNCompleteColumn, Progress,
 from rich.table import Table
 from rich import box
 
+import vnstock_source_keys
 from vnstock_fund_checked import (LEDGER_NAME as CHECKED_LEDGER_NAME,
                                  checked_within, fetch_order, last_checked,
                                  load as load_checked, save as save_checked)
@@ -278,6 +279,7 @@ def _note_source_error(e: BaseException) -> None:
     key = type(e).__name__ + (f"/{code}" if code else "")
     if not _is_ticker_scoped(e):
         _TLS.n = getattr(_TLS, "n", 0) + 1
+    vnstock_source_keys.refused_as_expired(e)        # `update` đọc `dead_key` để dừng ngay
     with _SOURCE_ERROR_LOCK:
         _SOURCE_ERRORS[key] += 1
         _SOURCE_ERROR_SAMPLES.setdefault(key, str(e)[:200])
@@ -655,8 +657,9 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
         # Failure here is non-fatal: the ratio data still gets saved.
         try:
             data.update(_rl(_fetch_cash_flow, ticker))
-        except Exception:
-            pass
+        except Exception as e:
+            if is_rate_limit(e):          # bị từ chối ≠ mã không có báo cáo: giữ dòng cũ, lượt sau hỏi lại
+                raise
         # Ratio table leaves Debt/Equity at 0 for banks → derive a
         # reliable D/E from the balance sheet when it's missing/0.
         if not data.get("debt_to_equity"):
@@ -668,8 +671,9 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
                     # đúng ⇒ bỏ (gần như chỉ ngân hàng — vốn bị loại khỏi bảng
                     # cực trị; mã không nhãn kỳ thì không sinh sự kiện kỳ mới).
                     data["de_period"] = None
-            except Exception:
-                pass
+            except Exception as e:
+                if is_rate_limit(e):
+                    raise
         return ticker, data, None
     except Exception as e:
         if is_rate_limit(e):              # doctor đọc loại lỗi này ở `source_errors`
@@ -694,7 +698,7 @@ CANARY_FAILS_TO_ABORT = 2    # một lần VCB tạm rỗng không được làm
 # Nguồn TỪ CHỐI vì quá tần suất (vết CN 27/12): 429 không kèm thời gian chờ ⇒ mỗi mã chờ
 # 3 × 61 s rồi thành MÃ LỖI, mà bộ đếm trên chỉ đếm mã rỗng ⇒ lượt đi hết 1.754 mã (~22 giờ).
 # Chừng này mã bị từ chối mà không mã nào được trả lời xen giữa ⇒ DỪNG (~6–9′ với 4 luồng).
-# Không cần mã đối chứng: nguồn đã nói thẳng là nó từ chối.
+# Không cần mã đối chứng: nguồn đã nói thẳng là nó từ chối. Nhiều luồng hơn thì ngưỡng là 2 vòng.
 RATE_LIMIT_STREAK = 8
 EXIT_SOURCE_SILENT = 3       # mã thoát khi DỪNG vì nguồn câm / từ chối (1 = traceback chưa bắt)
 EXIT_STORE_UNREADABLE = 4    # mã thoát khi không đọc được `fundamentals.parquet` (chưa hỏi nguồn mã nào)
@@ -923,6 +927,7 @@ def update(
     if write_status:
         beat.start()
     done = 0
+    aborted = None
     try:
 
         # Tickers that already hold a usable ratio (pe or roe) — used to avoid
@@ -963,8 +968,6 @@ def update(
             canary_fails = 0
             refused = 0               # mã bị 429 kể từ lần cuối nguồn trả lời thật
             last_ok = None
-            aborted = None
-            done = 0
             results = _results()
 
             def _confirm_pending() -> None:
@@ -984,7 +987,7 @@ def update(
                     prog.console.print(f"  [dim red]✗ {ticker}: {err}[/dim red]")
                     if is_rate_limit(RuntimeError(err)):
                         refused += 1
-                        if refused >= RATE_LIMIT_STREAK:
+                        if refused >= max(RATE_LIMIT_STREAK, 2 * workers) or refused == len(to_fetch):
                             aborted = (f"nguồn từ chối {refused} mã vì quá tần suất (429), không trả lời mã nào "
                                        "xen giữa dù mỗi mã đã thử lại 3 lần — kiểm khoá: vnstock keys check fhsc")
                 elif data is not None:
@@ -1021,7 +1024,7 @@ def update(
 
                 if len(pending) >= OUTAGE_STREAK * (canary_fails + 1):
                     if _source_alive(last_ok):
-                        canary_fails = 0
+                        canary_fails = refused = 0
                         _confirm_pending()
                     else:
                         canary_fails += 1
@@ -1029,6 +1032,10 @@ def update(
                             aborted = (f"{len(pending)} mã liên tiếp rỗng và mã đối chứng (VCB/FPT) "
                                        f"rỗng {canary_fails} lần liền — nghi nguồn ngừng trả số "
                                        "(hết hạn mức / bảo trì / mất kết nối)")
+
+                if vnstock_source_keys.dead_key is not None:
+                    aborted = ("khoá API FHSC đã hết hạn — tạo khoá mới ở https://invest.fhsc.com.vn/tai-khoan "
+                               "(mục Quản lý API) rồi chạy: vnstock keys set fhsc")
 
                 # Batch save (luồng chính — worker không bao giờ đụng file)
                 if done % batch_save == 0:
@@ -1045,6 +1052,9 @@ def update(
                         f"({ok_cnt} OK, {errors} errors)[/dim]"
                     )
                 if aborted:
+                    # Nói NGAY: các luồng dở dang có thể còn ngủ chờ hạn mức vài phút nữa.
+                    _ws(_status(True, done, aborted, len(pending)))
+                    prog.console.print(f"  [red]⛔ {aborted}.[/red]\n  [dim]Đang đợi các luồng dở dang…[/dim]")
                     break
             results.close()               # dừng sớm ⇒ huỷ hàng đợi luồng ngay, không đợi GC
 
@@ -1101,7 +1111,7 @@ def update(
         # Ctrl+C / traceback: ghi `running: false` rồi ném tiếp — không thì lượt chạy lại ngay
         # sau báo nhầm "lượt khác đang chạy" suốt 45′. Task bị Windows giết bằng
         # TerminateProcess thì không tới được đây — chỉ còn ngưỡng 45′.
-        _ws({**_status(False, done, None, 0), "crashed": type(e).__name__})
+        _ws({**_status(False, done, aborted, 0), "crashed": type(e).__name__})
         raise
     finally:
         stop_beat.set()
@@ -1211,9 +1221,12 @@ def diag(ticker: str):
         ratios = {"error": str(e)}
     try:                                  # 429 lọt ra từ hai hàm này (`_try_statement`)
         cf = _fetch_cash_flow(ticker)
+    except Exception as e:
+        cf = {"error": str(e)}
+    try:
         de_bs = _fetch_debt_to_equity(ticker)
     except Exception as e:
-        cf = de_bs = {"error": str(e)}
+        de_bs = {"error": str(e)}
     console.print(f"  ratios: {ratios}")
     console.print(f"  cash_flow: {cf}")
     console.print(f"  D/E (từ balance sheet): {de_bs}")

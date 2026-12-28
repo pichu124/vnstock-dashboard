@@ -42,6 +42,8 @@ from pathlib import Path
 
 import pandas as pd
 
+import vnstock_source_keys
+
 _REPO = Path(__file__).resolve().parent
 _CACHE = _REPO / "data_warehouse" / "_meta" / "foreign_net_daily.json"
 
@@ -104,11 +106,18 @@ def foreign_net_for_date(day: str, use_cache: bool = True) -> pd.DataFrame:
     if use_cache and (cached := _read_day_cache(day)) is not None:
         return cached                  # None ⇒ tải lại + ghi đè
 
+    if vnstock_source_keys.dead_key is not None:      # khoá FHSC đã chết: hỏi phiên nữa cũng vậy
+        raise vnstock_source_keys.dead_key
+
     from vnstock import Market
     from vnstock_auth import ensure_api_key
 
     ensure_api_key()
-    df = Market().equity.screener(date=day)
+    try:
+        df = Market().equity.screener(date=day)
+    except Exception as e:
+        vnstock_source_keys.refused_as_expired(e)
+        raise
     if df is None or df.empty or "symbol" not in df.columns:
         out = pd.DataFrame(columns=FOREIGN_NET_COLS)
     else:

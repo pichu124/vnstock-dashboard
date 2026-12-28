@@ -43,7 +43,7 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 | ✅ D2 | Bật hạn quyền mua + nội bộ bán | 🖥️ DESKTOP | xong 26/12, tin tối T2 28/12 bắt đầu có | — |
 | **D5** | **Khoá API FHSC hết hạn 12/12 (khoá sống 30 ngày): tạo khoá mới ở https://invest.fhsc.com.vn/tai-khoan (mục Quản lý API), cất lại, lấy bù.** Hỏng theo: lịch quyền, NN ròng từng mã, dữ liệu cơ bản, bảng giá trong phiên (U94) | 🖥️ DESKTOP | càng sớm càng tốt, trước 18:00 T2 28/12 | `vnstock keys set fhsc` → `vnstock keys check fhsc` → `python vnstock_events.py` → `python run.py foreign-flow --days 12` |
 | D6 | Lấy bản có phần nhắc hết hạn khoá FHSC (U96), rồi xem mục "Khoá API FHSC" có đọc được khoá không | 🖥️ DESKTOP | sau khi gộp vào `main` | lấy `main` + `python run.py test` như thường lệ → `python run.py doctor`: mục đó phải ghi "còn khoảng 30 ngày", không phải "không thấy khoá" |
-| D7 | Lượt cơ bản CN 27/12 bị nguồn từ chối (`429`) mọi mã nên treo, đã tắt tay (U98). Lấy bản tự dừng, xem khoá FHSC có dùng được không | 🖥️ DESKTOP | cùng lúc với D5, D6 | không cần chạy bù tay: khoá dùng được thì lượt T7 02/01 + CN 03/01 tự làm tiếp |
+| D7 | Lấy bản tự dừng khi khoá FHSC hết hạn hoặc bị `429` (U98: lượt cơ bản CN 27/12 hỏi 4 giờ mà 0 mã có số) | 🖥️ DESKTOP | cùng lúc với D5, D6 | không cần chạy bù tay: khoá dùng được thì lượt T7 02/01 + CN 03/01 tự làm tiếp |
 | ✅ D3 | Xem thử tin tối, không gửi | 🖥️ DESKTOP | xong 26/12 | — |
 | D4 | Mở trang Danh mục, đặt mức cắt lỗ cho từng mã | ○ | sau D0 | — |
 

@@ -74,10 +74,7 @@ def _fetch_vci_events(ticker: str) -> "pd.DataFrame | None":
         df = get_vnstock(ticker).company.events()
     except Exception as e:                                             # noqa: BLE001
         print(f"  [{ticker}] events lỗi: {_why(e)}")
-        ctx = getattr(e, "context", None)
-        if (isinstance(ctx, dict) and ctx.get("source") == "fhsc"
-                and ctx.get("source_code") == "AUTH_KEY_EXPIRED"):
-            vnstock_source_keys.fhsc_answered(expired=True)
+        vnstock_source_keys.refused_as_expired(e)
         return None
     if df is None:
         return None

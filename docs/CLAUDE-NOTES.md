@@ -7011,21 +7011,29 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
-# 🐌 U98. Lượt cơ bản sáng CN treo vì nguồn từ chối 429 mọi mã (27/12)
+# 🐌 U98. Lượt cơ bản sáng CN treo: khoá FHSC chết rồi mà app cứ gọi tiếp (27–28/12)
 
-🖥️ CN 27/12 `fundamentals-catchup` chỉ in `✗ AAT: rate limit không hạ sau 3 lượt chờ … (429)`, `✗ AAV`, `✗ ABB`, `✗ ABC` rồi cứ thế; user tắt tay.
+🖥️ CN 27/12 `fundamentals-catchup` chỉ in `✗ AAT: rate limit không hạ sau 3 lượt chờ … (429)`, `✗ AAV`, `✗ ABB`… User báo lâu quá.
 
-**Vì sao lâu:** 429 này không kèm `Retry-After` / `X-RateLimit-Reset` (câu lỗi không có `retry_after`) ⇒ mỗi mã chờ 3 × 61 giây rồi tính là MÃ LỖI.
-Bộ dừng sớm từ 25/11 chỉ đếm mã RỖNG nên không bao giờ dừng: 1.754 mã ÷ 4 luồng × 3 phút ≈ 22 giờ, chạm trần task 240′ thì bị cắt.
-Tệ hơn, chạy tay tới cuối thì in "✅ Done!" và thoát 0 dù không mã nào có số.
+**Đo 🖥️ 28/12:** lượt chạy 22:50 → 02:51 thì chạm trần task 240′ (`267014`). Hỏi 326/1.754 mã: 0 mã có số, 20 mã `AUTH_KEY_EXPIRED` (khoá
+hết hạn 12/12), 306 mã 429, `aborted: null` nên doctor không réo. Pipeline tối 28/12 cũng vậy: khối ngoại vài phiên đầu 401, rồi 429.
+`vnstock keys check fhsc` (đúng MỘT lệnh) cùng tối cũng 429.
 
-**CHƯA biết vì sao FHSC từ chối.** Khoá cũ hết hạn 12/12, lần đo 26/12 nó trả 401 `AUTH_KEY_EXPIRED` chứ không phải 429. Có thể FHSC chặn tạm vì
-quá nhiều lượt gọi bằng khoá hỏng, có thể là hạn mức của khoá; tài liệu FHSC không đọc được từ cloud. Đo bằng `vnstock keys check fhsc`.
-Mã cũ nhất được kiểm lần cuối 06/12 và cả 1.754 mã đều quá 7 ngày ⇒ dữ liệu cơ bản đứng từ trước 20/12, khớp với khoá hết hạn 12/12.
+**Suy ra, chưa có tài liệu FHSC xác nhận:** gọi nhiều lần bằng khoá hết hạn thì FHSC chặn hẳn một thời gian. 429 không kèm thời gian chờ
+nên không biết chặn bao lâu, và chưa biết chặn theo khoá hay theo IP. Khoá mới mà vẫn 429 thì là theo IP: đợi, đừng tạo khoá nữa.
 
-**Sửa:** `RATE_LIMIT_STREAK = 8` mã bị từ chối mà không mã nào được trả lời xen giữa (có số, hoặc rỗng thật) ⇒ dừng, ghi lý do vào
-`fundamentals_run.json`, thoát 3, doctor réo. Với 4 luồng mất khoảng 6–9 phút. 401 xen giữa không tính là trả lời. `--diag` cũng thôi văng
-traceback khi gặp 429 (doctor khuyên chạy đúng lệnh này lúc nguồn hỏng).
+**Vì sao không tự dừng:** mỗi mã bị 429 chờ 3 × 61 giây rồi tính là MÃ LỖI, còn bộ dừng sớm từ 25/11 chỉ đếm mã RỖNG. Không có trần task thì
+1.754 mã ÷ 4 luồng × 3 phút ≈ 22 giờ, cuối cùng in "✅ Done!" và thoát 0.
+
+**Sửa:**
+- `vnstock_source_keys.refused_as_expired(e)` + `dead_key`: nghe FHSC báo hết hạn MỘT lần là cả tiến trình thôi gọi. Lượt cơ bản dừng ngay
+  kèm cách thay khoá; `foreign_net_for_date` không hỏi phiên nào nữa (phiên đã đệm vẫn đọc). Lịch quyền đã có trần 3 mã lỗi liền từ trước.
+- `RATE_LIMIT_STREAK` (8, hoặc 2 vòng nếu nhiều luồng hơn) mã bị 429 mà nguồn không trả lời thật lần nào xen giữa ⇒ dừng, thoát 3, doctor réo.
+  Với 4 luồng mất khoảng 6–9 phút. Hàng đợi ngắn mà mã nào cũng bị từ chối cũng tính là dừng, không in "Done!".
+- 429 ở báo cáo dòng tiền / cân đối trước đây bị nuốt, mã vẫn tính OK và đóng dấu. Nay là mã bị từ chối: giữ dòng cũ, lượt sau hỏi lại.
+- Lý do dừng được in và ghi NGAY, trước khi đợi các luồng đang ngủ; bấm Ctrl+C lúc đó không mất lý do. `--diag` không văng khi gặp 429.
+
+Còn để ngỏ: bảng giá trong phiên của dashboard (`equity.quote`, chỉ FHSC đọc) và free-float vẫn gọi FHSC khi khoá đã chết.
 
 # 🪟 U97. Lượt connector trên laptop nổ `WinError 32` lúc dọn thư mục tạm (28/12)
 
