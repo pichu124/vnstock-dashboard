@@ -352,3 +352,9 @@ def test_an_expired_key_is_asked_once_and_cached_days_are_still_read(tmp_path, m
             ff.foreign_net_for_date(day)
     assert calls == ["2026-12-28", "2026-12-25"]          # lỗi khác thì hỏi tiếp, khoá chết thì thôi hẳn
     assert len(ff.foreign_net_for_date("2026-12-24")) == 300
+
+    def _depth():                                         # dashboard mở cả ngày: lỗi nhớ lại không được phình ra
+        with pytest.raises(SourceError) as got:
+            ff.foreign_net_for_date("2026-12-23")
+        return len(got.traceback)
+    assert [_depth() for _ in range(5)] == [2] * 5

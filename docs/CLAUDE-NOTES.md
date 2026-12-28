@@ -7033,7 +7033,13 @@ nên không biết chặn bao lâu, và chưa biết chặn theo khoá hay theo 
 - 429 ở báo cáo dòng tiền / cân đối trước đây bị nuốt, mã vẫn tính OK và đóng dấu. Nay là mã bị từ chối: giữ dòng cũ, lượt sau hỏi lại.
 - Lý do dừng được in và ghi NGAY, trước khi đợi các luồng đang ngủ; bấm Ctrl+C lúc đó không mất lý do. `--diag` không văng khi gặp 429.
 
-Còn để ngỏ: bảng giá trong phiên của dashboard (`equity.quote`, chỉ FHSC đọc) và free-float vẫn gọi FHSC khi khoá đã chết.
+- Trang Dòng tiền nói thẳng là khoá hết hạn. Dashboard giữ khoá cũ trong bộ nhớ nên thay khoá xong phải tắt rồi mở lại.
+
+**Kiểm độc lập** (thư viện thật, mạng giả): đúng kiểu 27/12 (20 lượt 401 rồi 429), 120 mã: khoảng 10 lệnh gọi, dừng ở mã đầu tiên; bản cũ 428 lệnh.
+Vòng khối ngoại của pipeline: 1 lệnh, bản cũ 19.
+
+Còn để ngỏ, vẫn gọi FHSC khi khoá đã chết: bảng giá trong phiên (`equity.quote`), free-float, `load_fundamental` của dashboard,
+`vnstock_classifier.sync`, hai lệnh chạy tay `run.py refresh-metadata --events` và `vnstock_div_check.py --refresh` (hỏi cả kho).
 
 # 🪟 U97. Lượt connector trên laptop nổ `WinError 32` lúc dọn thư mục tạm (28/12)
 

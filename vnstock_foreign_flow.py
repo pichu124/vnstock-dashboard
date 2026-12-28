@@ -107,7 +107,7 @@ def foreign_net_for_date(day: str, use_cache: bool = True) -> pd.DataFrame:
         return cached                  # None ⇒ tải lại + ghi đè
 
     if vnstock_source_keys.dead_key is not None:      # khoá FHSC đã chết: hỏi phiên nữa cũng vậy
-        raise vnstock_source_keys.dead_key
+        raise vnstock_source_keys.dead_key.with_traceback(None)      # ném lại mãi thì vết lỗi phình bộ nhớ
 
     from vnstock import Market
     from vnstock_auth import ensure_api_key

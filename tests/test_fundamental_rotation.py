@@ -404,16 +404,21 @@ def test_other_errors_in_a_row_are_not_refusals(fu):
 def test_one_burst_hitting_every_worker_does_not_stop_the_run(fu, monkeypatch):
     """`--workers 8`: một đợt nghẽn là đủ 8 mã cùng bị từ chối ⇒ ngưỡng phải theo số luồng."""
     import threading
-    burst_over, refused = threading.Event(), []
+    burst_over, counted, real_print = threading.Event(), [], fu.console.print
+
+    def _print(*a, **kw):                                 # vòng chính in ✗ = nó đã đếm mã đó
+        if "✗" in str(a):
+            counted.append(a)
+            if len(counted) == 10:
+                burst_over.set()
+        real_print(*a, **kw)
 
     def _ratios(t):
         if int(t[1:]) < 10:
-            refused.append(t)
-            if len(set(refused)) == 10:
-                burst_over.set()
             _refused(t)
         burst_over.wait(5)
         return {"pe": 10.0, "roe": 15.0}
+    monkeypatch.setattr(fu.console, "print", _print)
     monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
     fu.update(tickers=[f"T{i:03d}" for i in range(60)], force=True, delay=0.0, workers=8)
     assert fu.LAST_RUN["ok"] == 50 and not fu.LAST_RUN["aborted"]
@@ -426,6 +431,16 @@ def test_a_refused_side_statement_is_a_refusal_not_a_success(fu, monkeypatch, st
     fu.update(tickers=[f"T{i:03d}" for i in range(120)], force=True, delay=0.0, workers=1)
     assert "429" in fu.LAST_RUN["aborted"] and len(fu.seen) == fu.RATE_LIMIT_STREAK
     assert _ledger(fu) == {} and fu.LAST_RUN["ok"] == 0
+
+
+@pytest.mark.parametrize("statement", ["_fetch_cash_flow", "_fetch_debt_to_equity"])
+def test_a_broken_side_statement_still_keeps_the_ratios(fu, monkeypatch, statement):
+    """Chỉ 429 mới bỏ cả mã. Báo cáo phụ hỏng kiểu khác thì chỉ số vẫn được lưu như trước."""
+    def _broken(t):
+        raise ValueError("bảng lạ")
+    monkeypatch.setattr(fu, statement, _broken)
+    fu.update(tickers=["AAA"], force=True, delay=0.0, workers=1)
+    assert fu.LAST_RUN["ok"] == 1 and set(_ledger(fu)) == {"AAA"}
 
 
 def test_a_live_canary_restarts_the_refusal_count(fu, monkeypatch):
@@ -464,7 +479,9 @@ def test_ctrl_c_while_the_workers_wind_down_keeps_the_reason(fu, monkeypatch, ca
     monkeypatch.setattr(fu, "_fetch_ratios", _refused)
     with pytest.raises(KeyboardInterrupt):
         fu.update(tickers=[f"T{i:03d}" for i in range(60)], force=True, delay=0.0, workers=4)
-    assert "429" in seen_at_shutdown["status"]["aborted"] and "429" in seen_at_shutdown["out"]
+    at_stop = seen_at_shutdown["status"]
+    assert "429" in at_stop["aborted"] and "429" in seen_at_shutdown["out"]
+    assert at_stop["running"] is True                     # chưa ghi kho xong: lượt khác chưa được vào
     st = _status(fu)
     assert "429" in st["aborted"] and st["crashed"] == "KeyboardInterrupt" and st["running"] is False
 
@@ -481,9 +498,21 @@ def test_an_expired_key_stops_the_run_at_the_first_answer(fu, monkeypatch, worke
         fu._note_source_error(_KeyExpired("API key expired"))
         return {}
     monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
-    fu.update(tickers=[f"T{i:03d}" for i in range(400)], force=True, delay=0.1, workers=workers)
-    assert "hết hạn" in fu.LAST_RUN["aborted"] and "vnstock keys set fhsc" in fu.LAST_RUN["aborted"]
+    fu.update(tickers=[f"T{i:03d}" for i in range(400)], force=True, delay=0.5, workers=workers)
+    why = fu.LAST_RUN["aborted"]
+    assert "hết hạn" in why and "vnstock keys set fhsc" in why and ".env" in why
     assert len(fu.seen) <= 3 * workers and _ledger(fu) == {}
+
+
+@pytest.mark.parametrize("statement", ["_fetch_cash_flow", "_fetch_debt_to_equity"])
+def test_a_key_dying_between_two_statements_does_not_stamp_the_ticker(fu, monkeypatch, statement):
+    def _expired(t):
+        fu._note_source_error(_KeyExpired("API key expired"))
+        return {} if statement == "_fetch_cash_flow" else None
+    monkeypatch.setattr(fu, statement, _expired)
+    fu.update(tickers=["AAA", "BBB"], force=True, delay=0.0, workers=1)
+    assert fu.seen == ["AAA"] and "hết hạn" in fu.LAST_RUN["aborted"]
+    assert _ledger(fu) == {} and fu.LAST_RUN["ok"] == 0
 
 
 def test_refusals_mixed_with_other_source_errors_still_stop(fu, monkeypatch):
@@ -505,17 +534,20 @@ def test_cli_exits_3_when_the_source_refuses(fu, monkeypatch):
                     "--delay", "0", "--workers", "4"]) == fu.EXIT_SOURCE_SILENT
 
 
-def test_diag_survives_a_refusing_source(fu, monkeypatch, capsys):
+@pytest.mark.parametrize("alive,dead,shown", [
+    ("_fetch_cash_flow", "_fetch_debt_to_equity", "{'operating_cf': 7.0}"),
+    ("_fetch_debt_to_equity", "_fetch_cash_flow", "D/E (từ balance sheet): 7.0")])
+def test_diag_survives_a_refusing_source(fu, monkeypatch, capsys, alive, dead, shown):
     """Doctor khuyên chạy `--diag VCB` khi lượt bị dừng ⇒ chính nó không được nổ vì 429."""
     from types import SimpleNamespace
     import vnstock_auth
     monkeypatch.setattr(vnstock_auth, "get_vnstock", lambda t: SimpleNamespace(finance=SimpleNamespace()))
     monkeypatch.setattr(fu, "_fetch_ratios", _refused)
-    monkeypatch.setattr(fu, "_fetch_cash_flow", lambda t: {"operating_cf": 7.0})
-    monkeypatch.setattr(fu, "_fetch_debt_to_equity", _refused)
+    monkeypatch.setattr(fu, alive, lambda t: {"operating_cf": 7.0} if "cash" in alive else 7.0)
+    monkeypatch.setattr(fu, dead, _refused)
     fu.diag("VCB")
     out = capsys.readouterr().out
-    assert out.count("429") == 2 and "'operating_cf': 7.0" in out     # lỗi hàm này không che số hàm kia
+    assert out.count("429") == 2 and shown in out     # lỗi hàm này không che số hàm kia
 
 
 def test_cli_exits_1_when_the_run_was_stopped(fu, monkeypatch):

@@ -28,6 +28,7 @@ from vnstock_sectors import (  # noqa: E402
     CUSTOM_SECTOR_ORDER as _CUSTOM_SECTOR_ORDER,
     custom_sector_for as _custom_sector_for,
 )
+import vnstock_source_keys  # noqa: E402
 from vnstock_price_units import normalize_quote_price  # noqa: E402
 from dashboard.theme import PLOTLY_BG, TOKENS as _T, pct_color as _pct_color  # noqa: E402
 
@@ -246,6 +247,10 @@ def render_money_flow_tab() -> None:
     _nn_record_count = len(_nn_raw) if not _nn_raw.empty else 0
     if _nn_record_count == 0:
         st.warning(
+            "⚠️ Khoá API FHSC đã hết hạn nên không tải được NN ròng. Tạo khoá mới ở "
+            "https://invest.fhsc.com.vn/tai-khoan (mục Quản lý API), chạy `vnstock keys set fhsc` (`.env` có dòng "
+            "`FHSC_API_KEY` thì sửa ở dòng đó), rồi **tắt và mở lại dashboard**."
+            if vnstock_source_keys.dead_key is not None else
             "⚠️ Không tải được dữ liệu NN ròng từ bộ lọc cổ phiếu (vnstock thế hệ 6). "
             "Thử bấm **🗑 Xoá cache** trong sidebar, hoặc kiểm tra "
             "kết nối internet + nguồn dữ liệu (`VNSTOCK_SOURCE` trong `.env`)."

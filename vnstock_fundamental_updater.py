@@ -674,6 +674,8 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
             except Exception as e:
                 if is_rate_limit(e):
                     raise
+        if vnstock_source_keys.dead_key is not None:      # khoá chết giữa chừng: báo cáo phụ chưa hỏi được
+            return ticker, None, "khoá API FHSC hết hạn"
         return ticker, data, None
     except Exception as e:
         if is_rate_limit(e):              # doctor đọc loại lỗi này ở `source_errors`
@@ -1035,7 +1037,8 @@ def update(
 
                 if vnstock_source_keys.dead_key is not None:
                     aborted = ("khoá API FHSC đã hết hạn — tạo khoá mới ở https://invest.fhsc.com.vn/tai-khoan "
-                               "(mục Quản lý API) rồi chạy: vnstock keys set fhsc")
+                               "(mục Quản lý API) rồi chạy: vnstock keys set fhsc (.env có dòng FHSC_API_KEY thì "
+                               "sửa ở dòng đó)")
 
                 # Batch save (luồng chính — worker không bao giờ đụng file)
                 if done % batch_save == 0:

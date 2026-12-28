@@ -349,6 +349,26 @@ def test_partial_foreign_flow_load_is_announced_not_shown_as_full_window(monkeyp
     assert any("2/20 phiên" in w for w in warns), warns
 
 
+def test_an_expired_key_is_named_instead_of_blaming_the_network(monkeypatch, tmp_path):
+    """Khoá FHSC chết thì "Xoá cache" hay kiểm tra mạng đều vô ích: phải thay khoá rồi mở lại dashboard."""
+    import sys
+
+    import vnstock_source_keys
+    from tests.test_tab_render_smoke import _fake_streamlit, _load
+    monkeypatch.setitem(sys.modules, "vnstock_dashboard", _stub_mf_dashboard(tmp_path / "prices"))
+    monkeypatch.chdir(tmp_path)
+
+    def _warnings():
+        st = _fake_streamlit()
+        monkeypatch.setitem(sys.modules, "streamlit", st)
+        _load("dashboard.money_flow_tab").render_money_flow_tab()
+        return " ".join(str(c.args[0]) for c in st.warning.call_args_list if c.args)
+    assert "kết nối internet" in _warnings()
+    monkeypatch.setattr(vnstock_source_keys, "dead_key", Exception("AUTH_KEY_EXPIRED"))
+    said = _warnings()
+    assert "hết hạn" in said and "mở lại dashboard" in said and "kết nối internet" not in said
+
+
 def test_full_foreign_flow_load_has_no_partial_warning(monkeypatch, tmp_path):
     st, _ = _render_full_page(monkeypatch, tmp_path)
     warns = [str(c.args[0]) for c in st.warning.call_args_list if c.args]
