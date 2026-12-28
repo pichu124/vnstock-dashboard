@@ -2,7 +2,7 @@
 
 > Bản để LÀM THEO. Kho lưu chi tiết (lý do, file:line, lịch sử) ở
 > `docs/CLAUDE-NOTES.md` — đừng mở nó để biết "hôm nay làm gì".
-> Cập nhật: 28/12/2026 — **mục đầu "📒 24/12": còn 🖥️ D5 (khoá FHSC hết hạn), D6, D4, 💻 L2; mục "🔁 24/12": còn H2.** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
+> Cập nhật: 28/12/2026 — **mục đầu "📒 24/12": còn 🖥️ D5 (khoá FHSC hết hạn), D6, D4; mục "🔁 24/12": còn H2.** Bản 08/12: **mục "🩹 07–08/12": merge nhánh tự chữa sổ cách ly (🖥️ B1) + đối chiếu Op.CF (○ B3–B4).** Bản 13/11: **vnstock thế hệ 6 ĐÃ VÀO MAIN 12/11 (`0795431`); việc 🖥️ desktop tối 13/11 ở mục đầu "🔴 CÒN PHẢI LÀM" (🔁).** Các dòng "Bản trước…" (18/10 trở về trước) đã chuyển sang `docs/CLAUDE-NOTES.md`, mục "🗂️ Dòng Cập nhật cũ của VIEC-DANG-LAM.md".
 
 ## 🏷️ NHÃN MÁY — quy tắc gốc: KHO đồng bộ, CODE thì không
 
@@ -38,7 +38,7 @@ tự so với giá đóng cửa. Chi tiết: `docs/CLAUDE-NOTES.md` U91, U92. T�
 | ✅ D0 | Lấy lại `main` + chạy test | 🖥️ DESKTOP | xong 26/12 (`21417d3`, 7,816 passed) | — |
 | ✅ D0b | Đăng nhập claude.ai cho phần connector (U94) | 🖥️ DESKTOP | xong 26/12, cả ba connector gọi được | — |
 | ✅ L1 | Lấy bản `de1ae9f` + đăng nhập claude.ai (số vàng, dầu, USD trong ngày) | 💻 LAPTOP | xong 28/12; `--check` ghi hạn đăng nhập 26/01/2027, hết thì chạy lại `claude auth login` | — |
-| L2 | Lấy bản sửa lỗi `WinError 32` (U97) rồi chạy lại lượt vàng, dầu, USD | 💻 LAPTOP | sau khi gộp vào `main` | `git fetch origin main` + `git merge --no-edit origin/main` → `vnstock_assets.py --mcp` phải ra `[assets-mcp] ok` |
+| ✅ L2 | Lấy bản sửa lỗi `WinError 32` (U97) rồi chạy lại lượt vàng, dầu, USD | 💻 LAPTOP | xong 28/12 (`0833aea`): `[assets-mcp] ok`, 152 dòng | — |
 | ✅ D1 | Bật cờ của Sở | 🖥️ DESKTOP | xong 26/12, tin tối T2 28/12 bắt đầu có | — |
 | ✅ D2 | Bật hạn quyền mua + nội bộ bán | 🖥️ DESKTOP | xong 26/12, tin tối T2 28/12 bắt đầu có | — |
 | **D5** | **Khoá API FHSC hết hạn 12/12 (khoá sống 30 ngày): tạo khoá mới ở https://invest.fhsc.com.vn/tai-khoan (mục Quản lý API), cất lại, lấy bù.** Hỏng theo: lịch quyền, NN ròng từng mã, dữ liệu cơ bản, bảng giá trong phiên (U94) | 🖥️ DESKTOP | càng sớm càng tốt, trước 18:00 T2 28/12 | `vnstock keys set fhsc` → `vnstock keys check fhsc` → `python vnstock_events.py` → `python run.py foreign-flow --days 12` |

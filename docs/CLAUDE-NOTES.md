@@ -7018,7 +7018,8 @@ pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
 **Gốc:** laptop không có bản native nên app gọi shim `npm\claude.CMD`. Quá giờ thì `kill()` chỉ giết `cmd.exe`, còn `claude.exe` sống
 tiếp, vừa giữ thư mục vừa tốn lượt dùng. Suy từ code và từ gói npm 2.1.322 (shim chỉ gọi `node_modules\@anthropic-ai\claude-code\bin\claude.exe`);
-CHƯA biết lượt đó có thật sự quá giờ không, vì lỗi dọn dẹp che mất kết quả. Lượt chạy lại sẽ nói.
+CHƯA biết lượt đó có thật sự quá giờ không, vì lỗi dọn dẹp che mất kết quả. Chạy lại cùng ngày trên bản sửa (`0833aea`): app gọi
+đúng `claude.exe` trong `node_modules`, `[assets-mcp] ok`, 152 dòng.
 
 **Sửa:**
 - `cli_executable()` thấy shim npm thì trả thẳng file `claude.exe` mà shim gọi. Hết `cmd.exe` ở giữa nên quá giờ là tắt thật, và
