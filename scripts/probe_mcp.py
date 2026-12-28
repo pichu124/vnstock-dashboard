@@ -45,7 +45,6 @@ import json
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -362,7 +361,7 @@ def main(argv: "list[str] | None" = None) -> int:
                 tool = found[variant]["providers"][label]["probe_tool"]
                 msg = (f"Tool: {tool}\nTham số JSON: {json.dumps({arg: a.symbol})}\n"
                        f"Nếu tool chưa có sẵn: gọi ToolSearch với query select:{tool} để nạp.")
-                with tempfile.TemporaryDirectory(prefix="probe_mcp_") as tmp:
+                with cc.empty_workdir("probe_mcp_") as tmp:
                     events, err, el = run_stream(call_cmd(exe, model, variant, tool), msg,
                                                  CALL_TIMEOUT_S, stop_at_init=False, cwd=tmp)
                 c = call_summary(events, tool)

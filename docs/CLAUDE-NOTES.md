@@ -7011,6 +7011,22 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🪟 U97. Lượt connector trên laptop nổ `WinError 32` lúc dọn thư mục tạm (28/12)
+
+💻 vừa đăng nhập claude.ai, chạy tay `vnstock_assets.py --mcp`: `TemporaryDirectory` ném `PermissionError [WinError 32]` ở
+`complete_mcp`, mất cả lượt lẫn trạng thái. Windows không cho xoá thư mục đang là chỗ làm việc của một tiến trình còn sống.
+
+**Gốc:** laptop không có bản native nên app gọi shim `npm\claude.CMD`. Quá giờ thì `kill()` chỉ giết `cmd.exe`, còn `claude.exe` sống
+tiếp, vừa giữ thư mục vừa tốn lượt dùng. Suy từ code và từ gói npm 2.1.322 (shim chỉ gọi `node_modules\@anthropic-ai\claude-code\bin\claude.exe`);
+CHƯA biết lượt đó có thật sự quá giờ không, vì lỗi dọn dẹp che mất kết quả. Lượt chạy lại sẽ nói.
+
+**Sửa:**
+- `cli_executable()` thấy shim npm thì trả thẳng file `claude.exe` mà shim gọi. Hết `cmd.exe` ở giữa nên quá giờ là tắt thật, và
+  `complete()` (chấm tin, brief) cũng không còn cảnh `subprocess.run` chờ `claude.exe` chạy nốt sau khi đã quá giờ.
+- `empty_workdir()` thay `TemporaryDirectory` ở `complete_mcp`, `vnstock_report_vision`, `probe_mcp`: xoá không được thì để lại thư mục
+  rỗng trong `%TEMP%`, giữ câu trả lời.
+- Lỗi quá giờ kèm tên connector đang thiếu. Lượt connector mỗi giờ có trần 240 giây, trước đây 420 trong khi tiến trình cha cắt ở 360.
+
 # 🔑 U96. Khoá API FHSC hết hạn mỗi 30 ngày, nay được báo trước (26/12)
 
 Khoá FHSC hết hạn 12/12, hai tuần sau mới biết (U94). Khoá mới cũng chỉ sống 30 ngày nên việc này lặp lại mỗi tháng.

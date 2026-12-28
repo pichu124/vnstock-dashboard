@@ -322,6 +322,26 @@ def test_mcp_due_by_hours_and_gap(monkeypatch):
     assert not va.mcp_due(datetime(2026, 10, 9, 22, 1), {})
 
 
+def test_the_hourly_connector_run_ends_before_its_parent_kills_it(monkeypatch):
+    """Tiến trình cha cắt ở ASSETS_HOURLY_TIMEOUT_S: lượt connector dài hơn thì mất cả số đã lấy lẫn trạng thái."""
+    import inspect
+
+    import run as runpy
+    import vnstock_assets_mcp as am
+    monkeypatch.setenv(va.ENV_HOURLY, "1")
+    asked, real = {}, inspect.signature(am.refresh)
+
+    def _refresh(*a, **k):
+        bound = real.bind(*a, **k)
+        bound.apply_defaults()
+        asked.update(bound.arguments)
+        return {"status": "ok"}
+    monkeypatch.setattr(va, "refresh_python", lambda now=None: {"status": "ok"})
+    monkeypatch.setattr(am, "refresh", _refresh)
+    va.hourly(datetime(2026, 10, 9, 14, 0))
+    assert asked["timeout_s"] <= runpy.ASSETS_HOURLY_TIMEOUT_S - 90
+
+
 def test_hourly_runs_mcp_only_when_due(monkeypatch):
     import vnstock_assets_mcp as am
     monkeypatch.setenv(va.ENV_HOURLY, "1")

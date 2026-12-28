@@ -57,6 +57,7 @@ SCHEMA = 1
 ENV_SWITCH = "VNSTOCK_ASSETS"
 ENV_HOURLY = "VNSTOCK_ASSETS_HOURLY"
 ENV_MCP = "VNSTOCK_ASSETS_MCP"
+HOURLY_MCP_TIMEOUT_S = 240       # phải xong trước khi `run.ASSETS_HOURLY_TIMEOUT_S` (360) giết cả tiến trình
 ENV_MCP_HOURS = "VNSTOCK_ASSETS_MCP_HOURS"
 ENV_DEMOTE = "VNSTOCK_ASSETS_DEMOTE"            # "XAU:finhay,BRENT:finhay" — hạ ưu tiên nguồn bằng tay
 DEFAULT_MCP_HOURS = (9, 11, 14, 16, 20)
@@ -741,7 +742,7 @@ def hourly(now: "datetime | None" = None) -> dict:
     res = {"python": refresh_python(now)}
     if mcp_due(now, read_status()):
         import vnstock_assets_mcp as am
-        res["mcp"] = am.refresh(now)
+        res["mcp"] = am.refresh(now, timeout_s=HOURLY_MCP_TIMEOUT_S)
     # P5: cảnh báo Telegram khi vàng/dầu/USD biến động mạnh — sau khi kho có số mới nhất của giờ này.
     try:
         import vnstock_assets_alerts as aa

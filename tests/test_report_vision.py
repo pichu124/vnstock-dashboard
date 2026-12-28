@@ -4,6 +4,7 @@ Hermetic: index/store trỏ tmp_path, `vcc.complete` giả (không spawn CLI), D
 dựng bằng zipfile trong bộ nhớ, ảnh bằng Pillow."""
 from __future__ import annotations
 
+import os
 import io
 import zipfile
 
@@ -165,6 +166,20 @@ def test_read_report_sets_text_and_enters_analysis(monkeypatch):
     assert rp.in_analysis(new) and new["text_via"] == rv.VIA and not new["no_text_layer"]
     assert rp.load_report_text(rec["id"]).startswith("[Ảnh 1]")
     assert rv.pending() == []
+
+
+def test_a_folder_still_in_use_does_not_lose_the_paid_reading(monkeypatch, tmp_path):
+    monkeypatch.setattr(vcc.tempfile, "tempdir", str(tmp_path))
+    rec = _add_scan_docx(1, source="HedgeAcademy", report_date="2026-10-01")
+    _fake_complete(monkeypatch, [f"[Ảnh 1]\n{LONG}"])
+    real = os.rmdir
+
+    def held(path, *a, **k):
+        if os.path.basename(os.fspath(path)).startswith("vnstock_vision_"):
+            raise PermissionError(13, "đang được tiến trình khác dùng", path)
+        return real(path, *a, **k)
+    monkeypatch.setattr(os, "rmdir", held)
+    assert rv.read_report(rec["id"], log=lambda s: None)["ok"]
 
 
 def test_read_report_all_or_nothing(monkeypatch):

@@ -37,7 +37,6 @@ import os
 import posixpath
 import re
 import sys
-import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -263,7 +262,7 @@ def read_report(rid: str, *, dry_run: bool = False, log=print) -> dict:
         out["ok"] = True
         return out
     parts = []
-    with tempfile.TemporaryDirectory(prefix="vnstock_vision_") as td:
+    with vcc.empty_workdir("vnstock_vision_") as td:
         for name, raw in p["files"].items():
             Path(td, name).write_bytes(raw)
         for k, job in enumerate(p["jobs"], 1):

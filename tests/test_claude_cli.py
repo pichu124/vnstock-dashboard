@@ -400,6 +400,18 @@ def test_is_shim_and_native_exe_preferred(monkeypatch, tmp_path):
     assert vcc.cli_executable() == str(native)                     # né shim
 
 
+def test_npm_shim_is_replaced_by_the_program_it_calls(monkeypatch, tmp_path):
+    """💻 28/12: qua `claude.CMD`, ngắt lượt gọi chỉ tắt cmd.exe, claude.exe sống tiếp và giữ thư mục tạm."""
+    npm = tmp_path / "npm"
+    real = npm / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"
+    monkeypatch.setattr(vcc.shutil, "which", lambda name: str(npm / "claude.CMD"))
+    monkeypatch.setattr(vcc.Path, "home", lambda: tmp_path)
+    assert vcc.cli_executable() == str(npm / "claude.CMD")         # gói npm đời cũ không có file này
+    real.parent.mkdir(parents=True)
+    real.write_text("", encoding="utf-8")
+    assert vcc.cli_executable() == str(real) and not vcc.is_shim(str(real))
+
+
 def test_cli_check_probe_uses_special_chars_and_flags_shim(monkeypatch):
     _ledger_spy(monkeypatch)
     monkeypatch.setattr(vcc, "cli_executable", lambda: "C:\\npm\\claude.cmd")
@@ -506,6 +518,48 @@ def test_complete_mcp_reads_tool_results_and_records_ledger(monkeypatch):
     assert info["cost_usd"] == 0.07 and info["usage"]["prompt_tokens"] == 910
     assert seen["stdin"] == "mã: SHB" and "vnstock_mcp_" in seen["cwd"]
     assert rows[-1][0] == "ClaudeCode" and rows[-1][2] is True
+
+
+def _held_folder(monkeypatch, prefix):
+    """Windows không cho xoá thư mục đang là chỗ làm việc của một tiến trình còn sống (WinError 32)."""
+    real = os.rmdir
+
+    def rmdir(path, *a, **k):
+        if os.path.basename(os.fspath(path)).startswith(prefix):
+            raise PermissionError(13, "The process cannot access the file because it is being used", path)
+        return real(path, *a, **k)
+    monkeypatch.setattr(os, "rmdir", rmdir)
+
+
+def test_a_folder_still_in_use_does_not_lose_the_answer(monkeypatch, tmp_path):
+    _ledger_spy(monkeypatch)
+    monkeypatch.setattr(vcc.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: (
+        [_use("a", TCBS_OV, ticker="SHB"), _res("a", '{"ticker":"SHB"}'), _final()], None, 9.0))
+    _held_folder(monkeypatch, "vnstock_mcp_")
+    ex, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert err is None and [e["text"] for e in ex] == ['{"ticker":"SHB"}']
+
+
+def test_the_working_folder_is_removed_after_the_run(monkeypatch, tmp_path):
+    _ledger_spy(monkeypatch)
+    monkeypatch.setattr(vcc.tempfile, "tempdir", str(tmp_path))
+    seen = []
+
+    def _fake(cmd, stdin_text, timeout_s, *, cwd=None):
+        seen.append(sorted(os.listdir(cwd)))
+        return [_final()], None, 1.0
+    monkeypatch.setattr(vcc, "run_stream_json", _fake)
+    vcc.complete_mcp("x", system="a\nb", allowed_tools=[TCBS_OV], exe="C:\\npm\\claude.cmd")
+    assert seen == [["system.txt"]] and os.listdir(tmp_path) == []
+
+
+def test_a_timeout_also_says_which_connector_was_missing(monkeypatch):
+    _ledger_spy(monkeypatch)
+    init = {"type": "system", "subtype": "init", "mcp_servers": [{"name": "claude.ai Gmail", "status": "connected"}]}
+    monkeypatch.setattr(vcc, "run_stream_json", lambda *a, **k: ([init], "quá 420s", 420.0))
+    _, err, _ = vcc.complete_mcp("x", system="s", allowed_tools=[TCBS_OV], exe="claude")
+    assert err.startswith("quá 420s") and "claude.ai Gmail" in err
 
 
 def test_complete_mcp_no_tool_result_is_error(monkeypatch):

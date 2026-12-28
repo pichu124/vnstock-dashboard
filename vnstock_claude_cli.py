@@ -29,6 +29,7 @@ Nút vặn (đọc từ `.env` của MÁY chạy — không đồng bộ Dropbox
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -162,11 +163,24 @@ def cli_executable() -> "str | None":
         return exe if Path(exe).exists() else None
     found = shutil.which("claude")
     if is_shim(found):
-        # Ưu tiên claude.exe của bộ cài native (cùng máy) trước shim npm.
-        native = Path.home() / ".local" / "bin" / "claude.exe"
-        if native.exists():
-            return str(native)
+        # Ưu tiên claude.exe của bộ cài native (cùng máy), rồi chính file mà shim npm gọi. Qua shim thì quá
+        # giờ chỉ giết được cmd.exe, claude.exe sống tiếp (💻 28/12).
+        for exe in (Path.home() / ".local" / "bin" / "claude.exe",
+                    Path(found).parent / "node_modules" / "@anthropic-ai" / "claude-code" / "bin" / "claude.exe"):
+            if exe.exists():
+                return str(exe)
     return found
+
+
+@contextlib.contextmanager
+def empty_workdir(prefix: str):
+    """Thư mục tạm rỗng cho CLI làm việc. Xoá không được (Windows: tiến trình con của CLI còn giữ) thì để
+    lại; `TemporaryDirectory` ném lỗi ở đó và mất luôn câu trả lời đã trả tiền."""
+    tmp = tempfile.mkdtemp(prefix=prefix)
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def cli_env() -> dict:
@@ -624,7 +638,7 @@ def complete_mcp(user: str, *, system: str, allowed_tools,
         _ledger_record(LEDGER_PROVIDER, model, ok=False, error=err)
         return [], err, info
     allowed = list(allowed_tools)
-    with tempfile.TemporaryDirectory(prefix="vnstock_mcp_") as tmp:
+    with empty_workdir("vnstock_mcp_") as tmp:
         sys_file = None
         if system_needs_file(exe, system):            # shim npm: system qua file (12/10)
             sys_file = str(Path(tmp) / "system.txt")
@@ -650,8 +664,8 @@ def complete_mcp(user: str, *, system: str, allowed_tools,
             err = perr or err
     info.setdefault("model", model)
     ok = any(e["text"] is not None and not e["is_error"] for e in ex)
-    if not ok and err is None:
-        err = "; ".join(x for x in ("không có lượt gọi tool nào trả kết quả",
+    if not ok:
+        err = "; ".join(x for x in (err or "không có lượt gọi tool nào trả kết quả",
                                     _missing_connectors(events, allowed)) if x)
     _ledger_record(LEDGER_PROVIDER, info["model"], ok=ok, usage=info.get("usage"),
                    error=None if ok else err)
