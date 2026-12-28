@@ -342,6 +342,80 @@ def test_outage_with_workers_cancels_the_rest_of_the_queue(fu, monkeypatch):
     assert fu.LAST_RUN["aborted"]
 
 
+# ── Nguồn từ chối vì quá tần suất (vết CN 27/12) ─────────────────────────────
+#
+# Lượt chạy bù 27/12: mã nào cũng `429` không kèm thời gian chờ ⇒ mỗi mã chờ 3 × 61 s rồi tính
+# là MÃ LỖI. Bộ dừng sớm chỉ đếm mã RỖNG nên lượt cứ thế đi hết 1.754 mã (~22 giờ), log chỉ có
+# một dòng ✗ mỗi 3 phút.
+
+def _refused(t):
+    raise RuntimeError("rate limit không hạ sau 3 lượt chờ: Nguồn báo vượt giới hạn tần suất (429)")
+
+
+def test_a_source_refusing_every_ticker_stops_the_run(fu, monkeypatch):
+    def _ratios(t):
+        fu.seen.append(t)
+        _refused(t)
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
+    tickers = [f"T{i:03d}" for i in range(120)]
+    fu.update(tickers=tickers, force=True, delay=0.0, workers=1, batch_save=10)
+
+    assert len(set(fu.seen)) == fu.RATE_LIMIT_STREAK       # dừng ngay, không hỏi thêm mã đối chứng
+    assert "429" in fu.LAST_RUN["aborted"]
+    st = _status(fu)
+    assert st["aborted"] and st["errors"] == fu.RATE_LIMIT_STREAK and st["running"] is False
+    assert st["source_errors"]                             # doctor đọc được lý do
+    assert _ledger(fu) == {}                               # lượt sau hỏi lại từ đầu
+
+
+def test_scattered_refusals_do_not_stop_the_run(fu, monkeypatch):
+    """Chạm trần rồi lại chạy tiếp được là chuyện thường: có mã được trả lời xen giữa thì đếm lại."""
+    def _ratios(t):
+        fu.seen.append(t)
+        if int(t[1:]) % 4:
+            _refused(t)
+        return {} if int(t[1:]) % 8 else {"pe": 10.0, "roe": 15.0}   # rỗng thật cũng là trả lời
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
+    tickers = [f"T{i:03d}" for i in range(80)]
+    fu.update(tickers=tickers, force=True, delay=0.0, workers=1)
+    assert set(tickers) <= set(fu.seen) and not fu.LAST_RUN["aborted"]
+    assert fu.LAST_RUN["errors"] == 60
+
+
+def test_refusals_mixed_with_other_source_errors_still_stop(fu, monkeypatch):
+    """Khoá hết hạn trả 401 (tính là rỗng) xen với 429: không mã nào được trả lời thật."""
+    def _ratios(t):
+        fu.seen.append(t)
+        if int(t[1:]) % 2:
+            _refused(t)
+        fu._note_source_error(Exception("401 (giả)"))
+        return {}
+    monkeypatch.setattr(fu, "_fetch_ratios", _ratios)
+    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
+    fu.update(tickers=[f"T{i:03d}" for i in range(120)], force=True, delay=0.0, workers=1)
+    assert fu.LAST_RUN["aborted"] and len(set(fu.seen)) == 2 * fu.RATE_LIMIT_STREAK
+
+
+def test_cli_exits_3_when_the_source_refuses(fu, monkeypatch):
+    monkeypatch.setattr(fu, "_fetch_ratios", _refused)
+    monkeypatch.setattr("vnstock_ratelimit.time.sleep", lambda s: None)
+    assert fu.main(["--tickers", *[f"T{i:03d}" for i in range(60)], "--force",
+                    "--delay", "0", "--workers", "4"]) == fu.EXIT_SOURCE_SILENT
+
+
+def test_diag_survives_a_refusing_source(fu, monkeypatch, capsys):
+    """Doctor khuyên chạy `--diag VCB` khi lượt bị dừng ⇒ chính nó không được nổ vì 429."""
+    from types import SimpleNamespace
+    import vnstock_auth
+    monkeypatch.setattr(vnstock_auth, "get_vnstock", lambda t: SimpleNamespace(finance=SimpleNamespace()))
+    for name in ("_fetch_ratios", "_fetch_cash_flow", "_fetch_debt_to_equity"):
+        monkeypatch.setattr(fu, name, _refused)
+    fu.diag("VCB")
+    assert capsys.readouterr().out.count("429") >= 3
+
+
 def test_cli_exits_1_when_the_run_was_stopped(fu, monkeypatch):
     monkeypatch.setattr(fu, "_fetch_ratios", _silent_after(fu, 0))
     # 3 (không phải 1): mã 1 cũng là mã của traceback chưa bắt — phải phân biệt được.

@@ -7011,6 +7011,22 @@ rẽ nhánh, 0 test chạm) ở dạng cụ thể: **nâng thư viện là đụ
 lưới test không với tới**. ⇒ Nâng thì phải làm trên LAPTOP trước (không chạy
 pipeline đêm nên hỏng không mất brief), rồi mới tới desktop.
 
+# 🐌 U98. Lượt cơ bản sáng CN treo vì nguồn từ chối 429 mọi mã (27/12)
+
+🖥️ CN 27/12 `fundamentals-catchup` chỉ in `✗ AAT: rate limit không hạ sau 3 lượt chờ … (429)`, `✗ AAV`, `✗ ABB`, `✗ ABC` rồi cứ thế; user tắt tay.
+
+**Vì sao lâu:** 429 này không kèm `Retry-After` / `X-RateLimit-Reset` (câu lỗi không có `retry_after`) ⇒ mỗi mã chờ 3 × 61 giây rồi tính là MÃ LỖI.
+Bộ dừng sớm từ 25/11 chỉ đếm mã RỖNG nên không bao giờ dừng: 1.754 mã ÷ 4 luồng × 3 phút ≈ 22 giờ, chạm trần task 240′ thì bị cắt.
+Tệ hơn, chạy tay tới cuối thì in "✅ Done!" và thoát 0 dù không mã nào có số.
+
+**CHƯA biết vì sao FHSC từ chối.** Khoá cũ hết hạn 12/12, lần đo 26/12 nó trả 401 `AUTH_KEY_EXPIRED` chứ không phải 429. Có thể FHSC chặn tạm vì
+quá nhiều lượt gọi bằng khoá hỏng, có thể là hạn mức của khoá; tài liệu FHSC không đọc được từ cloud. Đo bằng `vnstock keys check fhsc`.
+Mã cũ nhất được kiểm lần cuối 06/12 và cả 1.754 mã đều quá 7 ngày ⇒ dữ liệu cơ bản đứng từ trước 20/12, khớp với khoá hết hạn 12/12.
+
+**Sửa:** `RATE_LIMIT_STREAK = 8` mã bị từ chối mà không mã nào được trả lời xen giữa (có số, hoặc rỗng thật) ⇒ dừng, ghi lý do vào
+`fundamentals_run.json`, thoát 3, doctor réo. Với 4 luồng mất khoảng 6–9 phút. 401 xen giữa không tính là trả lời. `--diag` cũng thôi văng
+traceback khi gặp 429 (doctor khuyên chạy đúng lệnh này lúc nguồn hỏng).
+
 # 🪟 U97. Lượt connector trên laptop nổ `WinError 32` lúc dọn thư mục tạm (28/12)
 
 💻 vừa đăng nhập claude.ai, chạy tay `vnstock_assets.py --mcp`: `TemporaryDirectory` ném `PermissionError [WinError 32]` ở

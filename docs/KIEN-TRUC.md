@@ -274,6 +274,8 @@
   - Cứ `OUTAGE_STREAK` (40) mã rỗng liên tiếp thì hỏi đối chứng VCB → FPT → mã vừa có số (lỗi = thử mã kế); thất
     bại `CANARY_FAILS_TO_ABORT` (2) lần liền ⇒ DỪNG lượt, huỷ hàng đợi luồng, không đóng dấu chuỗi, CLI thoát
     `EXIT_SOURCE_SILENT` (3; 1 là traceback). Đuôi lượt (< 40 mã rỗng, không còn mã sau) chỉ có một vòng đối chứng.
+  - Nguồn TỪ CHỐI (429, mỗi mã đã chờ 3 lượt) là MÃ LỖI, không phải mã rỗng, nên đếm riêng: `RATE_LIMIT_STREAK` (8) mã
+    kể từ lần cuối nguồn trả lời thật ⇒ DỪNG luôn, không hỏi đối chứng, cũng thoát 3 (U98).
   - `_meta/fundamentals_run.json` (chỉ lượt toàn kho — lượt `--tickers` không ghi) ghi ĐẦU lượt (`running: true`), mỗi lô, khi không còn mã để hỏi, và cuối lượt —
     lượt T7 luôn bị cắt trước cuối nên ghi một lần cuối là cờ `aborted` cũ đứng im mãi. Doctor lớp 3: `aborted` ⇒
     warn; `src_err_tickers ≥ max(40, 20% asked)` ⇒ warn.

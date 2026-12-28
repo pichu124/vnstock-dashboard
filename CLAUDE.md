@@ -58,7 +58,7 @@ File này chỉ giữ thứ phải nhớ MỖI PHIÊN. Bản đầy đủ (lý d
   (`LastTaskResult 267014`) là BÌNH THƯỜNG từ thế hệ 6: đủ kho ≈ 5 giờ > trần 180′, updater xoay
   vòng "mã lâu chưa kiểm trước" (`docs/KIEN-TRUC.md`) — đừng chạy lại cả task (gửi trùng `rates-weekly`).
   `fundamentals exit 4` = không đọc được `fundamentals.parquet` (Dropbox khoá/file hỏng), chưa hỏi nguồn, KHÔNG ghi đè.
-  `fundamentals exit 3` trong log = updater tự DỪNG vì nguồn câm (exit 1 = traceback): soi
+  `fundamentals exit 3` trong log = updater tự DỪNG vì nguồn câm hoặc từ chối 429 (exit 1 = traceback): soi
   `_meta/fundamentals_run.json` + `--diag VCB` trước khi đổi gì.
 - ⚠️ HAI MÁY: desktop `PICHU` (Daily + Weekend + Catchup, sinh brief; task News Alert ĐÃ TẮT 11/11) ·
   laptop `CFA-BINHLD-LT` (CHỈ task News Alert từ 11/11; KHÔNG bật VPN công ty — Anthropic chặn 403). **KHÔNG nhận dạng bằng đường dẫn

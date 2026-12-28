@@ -1589,7 +1589,7 @@ def cmd_weekend(args) -> int:
     updater chạy mã lâu chưa kiểm trước nên tuần sau đi tiếp phần còn lại. Badge
     doctor `fundamentals` réo khi >10% kho bị bỏ quên quá 21 ngày.
     `fundamentals exit 3` = updater DỪNG lượt vì nguồn câm (chuỗi mã rỗng + mã đối chứng VCB/FPT
-    rỗng hai lần liền, đuôi lượt một vòng — vết 21/11); doctor réo kèm loại lỗi nguồn, xem
+    rỗng hai lần liền, đuôi lượt một vòng — vết 21/11) hoặc từ chối 429 mọi mã (27/12); doctor réo kèm loại lỗi nguồn, xem
     `_meta/fundamentals_run.json`."""
     worst = 0
     for name, cmd in _weekend_steps(args):
@@ -1616,7 +1616,7 @@ def cmd_fundamentals_catchup(args) -> int:
     updater tự dừng lượt — exit 3) ⇒ mỗi tuần chỉ phủ ~700/1.754 mã. Sáng CN làm tiếp phần còn
     lại, ban ngày. T7 đã phủ đủ thì lượt này gần như không có gì để hỏi. Hai lượt bật cùng
     lúc (máy tắt cả cuối tuần) ⇒ updater tự bỏ qua lượt đến sau (`_other_run_active`).
-    Mã thoát = mã của updater (0 ok · 3 dừng vì nguồn câm)."""
+    Mã thoát = mã của updater (0 ok · 3 dừng vì nguồn câm hoặc từ chối 429)."""
     print("\n=== run.py fundamentals-catchup ===")
     if _weekday() < 5:
         # CN tắt máy, thứ Hai bật ⇒ StartWhenAvailable chạy bù task CN đè lên Daily 18:00 và

@@ -643,7 +643,7 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
     # `RateLimitError`, `_try_statement` để nó lọt ra) → helper chờ rồi thử lại;
     # hết lượt → RuntimeError (Exception thường) để except dưới đếm thành 1 mã
     # lỗi. Không in gì ở đây (worker thread).
-    from vnstock_ratelimit import call_with_rate_limit_retry as _rl
+    from vnstock_ratelimit import call_with_rate_limit_retry as _rl, is_rate_limit
     _TLS.n = 0
     try:
         data = _rl(_fetch_ratios, ticker)
@@ -672,6 +672,8 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
                 pass
         return ticker, data, None
     except Exception as e:
+        if is_rate_limit(e):              # doctor đọc loại lỗi này ở `source_errors`
+            _note_source_error(e.__cause__ or e)
         return ticker, None, str(e)
     finally:
         if getattr(_TLS, "n", 0):
@@ -689,7 +691,12 @@ def _fetch_one(ticker: str, delay: float) -> "tuple[str, dict | None, str | None
 OUTAGE_STREAK  = 40
 CANARY_TICKERS = ("VCB", "FPT")
 CANARY_FAILS_TO_ABORT = 2    # một lần VCB tạm rỗng không được làm mất cả tuần
-EXIT_SOURCE_SILENT = 3       # mã thoát khi DỪNG vì nguồn câm (1 = traceback chưa bắt, phải khác)
+# Nguồn TỪ CHỐI vì quá tần suất (vết CN 27/12): 429 không kèm thời gian chờ ⇒ mỗi mã chờ
+# 3 × 61 s rồi thành MÃ LỖI, mà bộ đếm trên chỉ đếm mã rỗng ⇒ lượt đi hết 1.754 mã (~22 giờ).
+# Chừng này mã bị từ chối mà không mã nào được trả lời xen giữa ⇒ DỪNG (~6–9′ với 4 luồng).
+# Không cần mã đối chứng: nguồn đã nói thẳng là nó từ chối.
+RATE_LIMIT_STREAK = 8
+EXIT_SOURCE_SILENT = 3       # mã thoát khi DỪNG vì nguồn câm / từ chối (1 = traceback chưa bắt)
 EXIT_STORE_UNREADABLE = 4    # mã thoát khi không đọc được `fundamentals.parquet` (chưa hỏi nguồn mã nào)
 RUN_STATUS_NAME = "fundamentals_run.json"
 LAST_RUN: dict = {}          # kết quả lượt gần nhất trong tiến trình này (CLI đọc để ra mã thoát)
@@ -796,6 +803,7 @@ def update(
         write_status: ghi `fundamentals_run.json`? Mặc định CHỈ lượt toàn kho (không
                     `tickers`) — lượt tay một nhóm mã không được xoá cờ DỪNG của lượt T7.
     """
+    from vnstock_ratelimit import is_rate_limit
     LAST_RUN.clear()
     # Chốt chạy chồng ĐẦU TIÊN — trước cả khi đọc kho (lượt kia đang ghi nó).
     other = _other_run_active()
@@ -953,6 +961,7 @@ def update(
             task = prog.add_task("Fetching...", total=len(to_fetch))
             pending: list = []        # (mã, rỗng-sạch?) chờ xác nhận "nguồn còn sống"
             canary_fails = 0
+            refused = 0               # mã bị 429 kể từ lần cuối nguồn trả lời thật
             last_ok = None
             aborted = None
             done = 0
@@ -973,6 +982,11 @@ def update(
                     # KHÔNG đóng dấu ngày kiểm: mã lỗi được thử lại sớm ở lượt sau.
                     errors += 1
                     prog.console.print(f"  [dim red]✗ {ticker}: {err}[/dim red]")
+                    if is_rate_limit(RuntimeError(err)):
+                        refused += 1
+                        if refused >= RATE_LIMIT_STREAK:
+                            aborted = (f"nguồn từ chối {refused} mã vì quá tần suất (429), không trả lời mã nào "
+                                       "xen giữa dù mỗi mã đã thử lại 3 lần — kiểm khoá: vnstock keys check fhsc")
                 elif data is not None:
                     data["ticker"]     = ticker
                     data["updated_at"] = today
@@ -981,7 +995,7 @@ def update(
                     ok_cnt += 1
                     checked[ticker] = today
                     last_ok = ticker
-                    canary_fails = 0
+                    canary_fails = refused = 0
                     _confirm_pending()            # có số SAU chuỗi rỗng ⇒ nguồn vẫn sống
                 elif ticker in have_data:
                     # Refetch came back empty but we already have good data —
@@ -999,7 +1013,9 @@ def update(
                     })
                 if err is None and data is None:
                     clean = not _had_source_error(ticker)
-                    if not clean:
+                    if clean:
+                        refused = 0               # rỗng thật cũng là nguồn đã trả lời
+                    else:
                         src_err_tickers += 1
                     pending.append((ticker, clean))
 
@@ -1065,7 +1081,7 @@ def update(
             f"  |  Giữ data cũ: [yellow]{kept}[/yellow]"
         )
         if src_err:
-            console.print("  Nguồn báo lỗi (tính là rỗng): " + " · ".join(
+            console.print("  Nguồn báo lỗi: " + " · ".join(
                 f"{k} ×{v['count']}" for k, v in src_err.items()))
             first = next(iter(src_err.values()))
             console.print(f"  [dim]  vd: {first['sample']}[/dim]")
@@ -1193,8 +1209,11 @@ def diag(ticker: str):
         ratios = _fetch_ratios(ticker)
     except Exception as e:
         ratios = {"error": str(e)}
-    cf = _fetch_cash_flow(ticker)
-    de_bs = _fetch_debt_to_equity(ticker)
+    try:                                  # 429 lọt ra từ hai hàm này (`_try_statement`)
+        cf = _fetch_cash_flow(ticker)
+        de_bs = _fetch_debt_to_equity(ticker)
+    except Exception as e:
+        cf = de_bs = {"error": str(e)}
     console.print(f"  ratios: {ratios}")
     console.print(f"  cash_flow: {cf}")
     console.print(f"  D/E (từ balance sheet): {de_bs}")
@@ -1338,7 +1357,7 @@ def main(argv: "list[str] | None" = None) -> int:
         if LAST_RUN.get("store_unreadable"):
             return EXIT_STORE_UNREADABLE
         if LAST_RUN.get("aborted"):
-            return EXIT_SOURCE_SILENT   # log Weekend: `fundamentals exit 3` = dừng vì nguồn câm
+            return EXIT_SOURCE_SILENT   # log Weekend: `fundamentals exit 3` = dừng vì nguồn câm/từ chối
     return 0
 
 
