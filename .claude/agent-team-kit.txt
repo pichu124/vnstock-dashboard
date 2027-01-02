@@ -1,6 +1,6 @@
-# Bản Agents-Team-coding cài vào repo này. install-kit.sh ghi file này, đừng sửa tay.
+# Bản Agents-Team-coding cài vào repo này. install-kit.sh ghi file này; chỉ sửa tay mục kit-pinned: (mỗi dòng một file kit giữ nguyên khi cài lại).
 # Kit có gì mới: git -C <thư mục kit> log --oneline <kit-commit>..HEAD -- .claude scripts templates
-kit-commit: e77a51f77f2511bca6a4bdb9f63c6768376350c3
+kit-commit: 7e1939400f47219b41c0a8af560b1b515185d581
 kit-files:
 .claude/agents/architect.md
 .claude/agents/gardener.md
@@ -29,3 +29,4 @@ scripts/audit-agent.sh
 scripts/audit-agent.py
 scripts/test-audit.sh
 kit-dropped:
+kit-pinned:

@@ -1,6 +1,6 @@
 ---
 name: gardener
-description: Làm vườn codebase. Tìm các lỗi agent lặp lại và anti-pattern đang lan, rồi mã hoá thành cấu trúc (xoá cách cũ, type, lint/CI check, test) thay vì thêm chữ vào CLAUDE.md. Chạy định kỳ (hằng tuần), hoặc khi người dùng phải sửa cùng một lỗi lần thứ hai.
+description: Làm vườn codebase. Tìm các lỗi agent lặp lại và anti-pattern đang lan, rồi mã hoá thành cấu trúc (xoá cách cũ, type, lint/CI check, test) thay vì thêm chữ vào CLAUDE.md. Dùng cho đợt quét cả repo: chạy định kỳ (hằng tuần), hoặc khi skill correct giao phạm vi lớn. Người dùng vừa sửa cùng một lỗi lần thứ hai thì không gọi agent này, đề xuất người dùng gõ /correct.
 tools: Read, Edit, Write, Grep, Glob, Bash
 model: opus
 effort: high

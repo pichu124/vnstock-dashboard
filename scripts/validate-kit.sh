@@ -12,6 +12,7 @@ KIT_SCRIPTS="check.sh validate-kit.sh test-hooks.sh audit-agent.sh test-audit.sh
 # Chỉ kiểm ở repo kit: installer không chép, ở repo đích file cùng tên là của dự án.
 KIT_REPO_SHELL="scripts/install-kit.sh scripts/test-install.sh scripts/test-plugin.sh plugin/run-hook.sh
   .claude/skills/verify-kit/helpers/sandbox.sh"
+KIT_REPO_LOCAL="scripts/check.local.sh examples/vnstock-dashboard/check.local.sh" # chỉ ở repo kit: bash -n
 KIT_REPO_SKILLS="verify-kit" # skill kiểm chứng của chính repo kit: installer không chép, plugin không phát
 
 errors=0
@@ -109,6 +110,45 @@ for md in "${md_files[@]}"; do
   done < <(grep -o '\]([^)]*)' "$md" | sed -e 's/^](//' -e 's/)$//')
 done
 
+# In mỗi lỗi một dòng ASCII cho phần bash dịch: "event <hook> <sự kiện>", "timeout <giây>", "deny <file bí mật>". Chỉ xét hook
+# của kit trong chính dự án (hook_name y hệt bản trong install-kit.sh, sửa thì sửa cả hai). Luật deny so theo tác
+# dụng (dạng gitignore) trên một file mẫu, không so chữ: dự án được viết rộng hơn.
+settings_lint='
+import json, os, re, sys
+def hook_name(cmd, root):
+    roots = {p.replace("\\", "/").rstrip("/") for p in (root, os.path.realpath(root))}
+    roots |= {"/" + p[0].lower() + p[2:] for p in roots if p[1:2] == ":"}
+    own = [r"\./", r"\$\{?(?:env:)?CLAUDE_PROJECT_DIR(?::?-[^}]*)?\}?/", "%CLAUDE_PROJECT_DIR%/", r"\$\(git rev-parse --show-toplevel\)/"] + [re.escape(p + "/") for p in roots]
+    cmd = re.sub(r"[\"\x27]", "", cmd or "").replace("\\ ", " ").replace("\\", "/")
+    m = re.search(r"(?:^|[\s;&|(])(?:" + "|".join(own) + r")?\.claude/hooks/([\w.-]+)", cmd, re.I if os.name == "nt" else 0)
+    return m.group(1) if m else None
+raw = open(sys.argv[1], encoding="utf-8-sig").read()
+d = json.loads(raw)
+hooks = d.get("hooks") or {}
+def entries(event, name):
+    return [h for g in hooks.get(event) or [] for h in g.get("hooks") or [] if hook_name(h.get("command"), sys.argv[2]) == name]
+for name, event in (("guard-irreversible.sh", "PreToolUse"), ("post-edit-format.sh", "PostToolUse"), ("stop-gate.sh", "Stop")):
+    if ".claude/hooks/" + name in raw and not entries(event, name):
+        print("event", name, event)
+for h in entries("PreToolUse", "guard-irreversible.sh"):
+    if isinstance(h.get("timeout"), (int, float)) and h["timeout"] < 10:
+        print("timeout", h["timeout"])
+glob = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+def covers(rule, path):
+    m = re.fullmatch(r"Read(?:\((.*)\))?", rule)
+    if not m:
+        return False
+    p = (m.group(1) or "**").rstrip("/")
+    if p.startswith(("~", "//")):
+        return False
+    p = re.sub(r"^\.?/", "", p) if "/" in p else "**/" + p
+    rx = re.sub(r"\*\*/|\*\*|\*|\?|[^*?]+", lambda t: glob.get(t.group(), re.escape(t.group())), p)
+    return re.fullmatch(rx + "(?:/.*)?", path) is not None
+deny = [r for r in (d.get("permissions") or {}).get("deny") or [] if isinstance(r, str)]
+for label, path in ((".env", "a/b/.env"), (".env.local", "a/b/.env.local"), ("*.pem", "a/b/x.pem"), ("*.key", "a/b/x.key"), ("secrets/", "secrets/x")):
+    if not any(covers(r, path) for r in deny):
+        print("deny", label)
+'
 settings=.claude/settings.json
 hook_count=0
 if [ -f "$settings" ]; then
@@ -134,7 +174,7 @@ if [ -f "$settings" ]; then
   for h in guard-irreversible.sh stop-gate.sh post-edit-format.sh; do
     hook=".claude/hooks/$h"
     hook_count=$((hook_count + 1))
-    grep -q "\.claude/hooks/$h" "$settings" || err "$settings: chưa đăng ký hook của kit $h"
+    grep -Eq "\.claude[\\/]+hooks[\\/]+$h" "$settings" || err "$settings: chưa đăng ký hook của kit $h"
     [ -f "$hook" ] || { err "$hook: không tồn tại"; continue; }
     [ -x "$hook" ] || err "$hook: chưa có quyền chạy (chmod +x)"
   done
@@ -156,6 +196,14 @@ for g in d.get("hooks", {}).get("PreToolUse", []):
                 pass
 sys.exit(0 if covered == need else 1)
 PYEOF
+    found="$("$py" -c "$settings_lint" "$settings" "$PWD" 2>/dev/null)" || err "$settings: không đọc được phần hooks, permissions"
+    while read -r kind a b; do
+      case "$kind" in
+        event) err "$settings: $a phải đăng ký ở sự kiện $b" ;;
+        timeout) err "$settings: timeout của guard-irreversible.sh là $a giây, cần ít nhất 10 (quá timeout thì lệnh chạy mà không hỏi)" ;;
+        deny) err "$settings: permissions.deny chưa chặn đọc $a" ;;
+      esac
+    done < <(printf '%s\n' "$found" | tr -d '\r')
   else
     grep -Eq '"matcher": *"[^"]*PowerShell' "$settings" \
       || err "$settings: matcher của guard-irreversible.sh phải khớp cả Bash và PowerShell (\"Bash|PowerShell\")"
@@ -175,6 +223,10 @@ if in_kit_repo; then
   for s in $KIT_REPO_SHELL; do
     [ -f "$s" ] && shell_files+=("$s")
   done
+  for s in $KIT_REPO_LOCAL; do
+    [ -f "$s" ] || continue
+    bash -n "$s" 2>/dev/null || err "$s: lỗi cú pháp bash"
+  done
 fi
 # grep có cờ quiet (-q, -Eiq, --quiet, --silent) nhận stdin từ pipe đơn: grep thoát ở dòng khớp đầu,
 # lệnh ghi vào pipe chết vì SIGPIPE (141), pipefail biến "khớp" thành "không khớp".
@@ -184,6 +236,79 @@ for sh in "${shell_files[@]}"; do
   while IFS=: read -r n _; do
     err "$sh:$n: grep -q nhận stdin từ pipe, pipefail đọc SIGPIPE (141) của lệnh trước thành \"không khớp\". Dùng text_grep (lib.sh) hoặc [ -n \"\$(...)\" ]"
   done < <(grep -nE -- "$pipe_quiet_grep" "$sh" | grep -Ev '^[0-9]+:[[:space:]]*#')
+done
+# $? sau một $(...) trong cùng lệnh (không có ; & | ở giữa) là mã thoát của $(...): `assert "… $(cat err)" [ $? -eq 0 ]`
+# luôn pass (reviewer PR #66, ca AP AS AU của test-install). Lưu rc=$? ngay sau lệnh rồi dùng "$rc".
+for sh in "${shell_files[@]}"; do
+  while IFS=: read -r n _; do
+    err "$sh:$n: \$? đứng sau \$(...) trong cùng lệnh là mã thoát của \$(...), không phải của lệnh trước; lưu rc=\$? ngay sau lệnh rồi dùng \"\$rc\""
+  done < <(grep -nE -- '\$\([^;&|]*\$\?' "$sh" | grep -Ev '^[0-9]+:[[:space:]]*#')
+done
+# `assert "…" [ a ] && [ b ]`: bash chỉ đưa `[ a ]` cho assert, `[ b ]` chạy ngoài nên sai cũng không báo test đỏ (cận trên
+# của các ca đếm việc trong test-hooks từng không được kiểm, #184). awk nối các dòng của một lệnh (`\`, `&&` hay `||` cuối
+# dòng, trừ `\` nằm trong comment), thay phần trong nháy và $(...) bằng _, bỏ comment, rồi tìm assert ở vị trí lệnh có && hay || nối sang một phép kiểm
+# ([, [[, test, in_range, grep). In số dòng đầu của lệnh. split(s, a, "") như lex_awk của guard: chạy trên BWK, mawk, gawk.
+assert_chain='
+  function mask(s,   ch, n, i, c, st, d, o) {
+    n = split(s, ch, ""); d = 0; o = ""; cut = 0
+    for (i = 1; i <= n; i++) {
+      c = ch[i]
+      if (st[d] == "q") { if (c == "\047") d--; o = o "_"; continue }
+      if (c == "\\") { i++; o = o "__"; continue }
+      if (st[d] == "d") {
+        if (c == "\"") d--
+        else if (c == "$" && ch[i + 1] == "(") { st[++d] = "c"; i++; o = o "_" }
+        o = o "_"; continue
+      }
+      if (c == "\"") { st[++d] = "d"; o = o "_"; continue }
+      if (c == "\047") { st[++d] = "q"; o = o "_"; continue }
+      if (c == "$" && ch[i + 1] == "(") { st[++d] = "c"; i++; o = o "__"; continue }
+      if (d) {
+        if (c == "(") st[++d] = "c"
+        else if (c == ")") d--
+        o = o "_"; continue
+      }
+      if (c == "#" && (i == 1 || ch[i - 1] ~ /[ \t;&|()]/)) { cut = 1; break }
+      o = o c
+    }
+    return o
+  }
+  function check(m) {
+    if (m ~ /(^|[;&|(){]|(^|[ \t;])(then|do|else))[ \t]*assert[ \t]([^;&|]|>&)*(&&|\|\|)[ \t]*(![ \t]+)?(\[|(test|in_range|grep)[ \t])/) print first
+  }
+  { sub(/\r$/, "") }
+  cmd == "" { first = FNR }
+  { cmd = cmd $0 }
+  /\\$/ { mask(cmd); if (!cut) { sub(/\\$/, " ", cmd); next } }
+  cmd !~ /assert/ { cmd = ""; next }
+  { m = mask(cmd) }
+  m ~ /(&&|\|\|)[ \t]*$/ { cmd = m " "; next }
+  { check(m); cmd = "" }
+  END { if (cmd ~ /assert/) check(mask(cmd)) }'
+for sh in "${shell_files[@]}"; do
+  while read -r n; do
+    err "$sh:$n: assert \"…\" [ a ] && [ b ] chỉ đưa [ a ] cho assert, [ b ] sai cũng không báo. Dùng in_range hay một hàm gộp điều kiện, hoặc tách hai assert"
+  done < <(LC_ALL=C awk "$assert_chain" "$sh" | tr -d '\r')
+done
+# `$tên` dính liền ký tự ngoài ASCII (`$msg…`): bash 3.2 của macOS đọc byte đó vào tên biến, `set -u` giết script.
+hib="$(printf '[\200-\377]')"
+for sh in "${shell_files[@]}"; do
+  while IFS=: read -r n _; do
+    err "$sh:$n: \$tên dính liền ký tự ngoài ASCII, bash 3.2 (macOS) đọc nó vào tên biến; viết \${tên}"
+  done < <(LC_ALL=C grep -nE -- "(^|[^\\])\\\$[A-Za-z_][A-Za-z0-9_]*$hib" "$sh" | LC_ALL=C grep -Ev '^[0-9]+:[[:space:]]*#')
+done
+# Hook không dùng here-doc, <<<, <(...) hay >(...): bash đi qua file tạm hay /dev/fd, đĩa đầy hay TMPDIR không ghi
+# được thì vòng đọc không chạy lần nào và guard cho qua (PR #21), hay hook của plugin không chạy (PR #35). Duyệt
+# chuỗi trong bộ nhớ (text_grep của lib.sh). Báo theo dòng: dịch bit $((a << 2)) cũng bị báo, viết bằng phép nhân.
+hook_files=()
+for h in $KIT_HOOKS; do
+  [ -f ".claude/hooks/$h" ] && hook_files+=(".claude/hooks/$h")
+done
+in_kit_repo && hook_files+=(plugin/run-hook.sh)
+for f in "${hook_files[@]}"; do
+  while IFS=: read -r n _; do
+    err "$f:$n: hook dùng here-doc, <<<, <(...) hay >(...): đĩa đầy hay TMPDIR không ghi được thì bash không đọc được, hook không chạy hay guard cho qua. Duyệt chuỗi trong bộ nhớ (text_grep của lib.sh, for với IFS là xuống dòng), hay pipe"
+  done < <(grep -nE -- '<<|[<>]\(' "$f" | grep -Ev '^[0-9]+:[[:space:]]*#')
 done
 if command -v shellcheck >/dev/null 2>&1; then
   shellcheck -x -S warning "${shell_files[@]}" || err "shellcheck báo lỗi"
