@@ -68,7 +68,7 @@ Hai vòng sửa liên tiếp cùng thất bại ở một cổng thì dừng vá
 ## Quyền tự chủ
 
 - **Cứ làm:** đọc, sửa code trong branch hoặc worktree, commit cục bộ, chạy test, mở PR nháp.
-- **Luôn dừng hỏi:** force-push, push hay merge vào nhánh chính, xoá dữ liệu, deploy, publish, nhắn cho người ngoài. Hook `guard-irreversible.sh` cũng buộc hỏi. Không tìm cách vòng qua nó.
+- **Luôn dừng hỏi:** force-push, push hay merge vào nhánh chính, xoá dữ liệu, deploy, publish, nhắn cho người ngoài. Hook `guard-irreversible.sh` buộc hỏi với các lệnh hay gặp trong số đó, không phải tất cả: nó cho qua `git merge` cục bộ vào nhánh chính, lệnh nằm trong script và thao tác qua tool MCP. Hook im lặng không có nghĩa là được phép. Không tìm cách vòng qua nó.
 - **"Không" là câu trả lời hợp lệ.** Nếu yêu cầu hoặc phương án không đáng làm, nói thẳng kèm lý do.
 
 ## Sau task: học

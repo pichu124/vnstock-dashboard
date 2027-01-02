@@ -9,14 +9,14 @@ Từ chối chạy không người trông và đề xuất chạy có người x
 - Mục tiêu và điều kiện xong (pass/fail).
 - Nơi làm: worktree hoặc branch mới từ `<base>`, không đụng nhánh chính.
 - Quyền: được commit cục bộ, được mở PR nháp. Không merge, không force-push, không deploy.
-- Lối thoát: nếu không tiến triển sau N vòng hoặc X giờ, dừng và viết lý do.
+- Lối thoát: N vòng liên tiếp hoặc X giờ không có vòng nào `kept` thì dừng và viết lý do. Ghi số N, X cụ thể.
 
 Gợi ý gắn điều kiện bằng `/goal`, ví dụ: `/goal <vị từ>; hoặc dừng sau 40 lượt`.
 
 ## Vòng lặp
 Mỗi vòng: kiểm điều kiện xong → một thay đổi nhỏ nhất có lý do → kiểm chứng trên hiện vật thật → có tiến triển thì commit, không thì **bỏ thay đổi** → ghi **một dòng** log.
 
-Gặp vùng bằng phẳng (plateau) thì đổi hướng, không dừng. Không bao giờ nới lỏng điều kiện xong để tuyên bố thắng.
+Vài vòng không tiến triển (plateau) mà chưa chạm lối thoát thì đổi hướng và làm tiếp. Chạm lối thoát thì dừng, kể cả khi còn ý tưởng. Không bao giờ nới lỏng điều kiện xong để tuyên bố thắng.
 
 ## Decision log
 File `.audit/<task-slug>.tsv`, có header:

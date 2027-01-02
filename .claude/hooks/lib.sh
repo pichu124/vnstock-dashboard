@@ -9,11 +9,12 @@ have_jq() {
 
 # hook_python: in tên Python thật đầu tiên chạy được. Bỏ qua bản giả "python3" của
 # Microsoft Store trên Windows (có trong PATH nhưng không chạy được).
+# -I ở mọi lần gọi Python: không có nó thì -c nạp json.py của thư mục hiện tại, tức chạy mã của repo lạ.
 hook_python() {
   local c
   case "${KIT_JSON_TOOL:-auto}" in auto | python) ;; *) return 1 ;; esac
   for c in python3 python py; do
-    if "$c" -c 'import json' >/dev/null 2>&1; then
+    if "$c" -I -c 'import json' >/dev/null 2>&1; then
       printf '%s\n' "$c"
       return 0
     fi
@@ -24,31 +25,43 @@ hook_python() {
 # json_get <json> <khoá.lồng.nhau>: in giá trị chuỗi, số hoặc bool; in rỗng nếu không có.
 json_get() {
   # Bỏ \r: jq/Python trên Windows có thể in xuống dòng kiểu CRLF, làm đường dẫn sai.
-  _json_get_raw "$@" | tr -d '\r'
+  # LC_ALL=C: tr của macOS dừng ở byte UTF-8 hỏng, cắt cụt lệnh và guard không thấy phần sau (CI macOS PR #184).
+  _json_get_raw "$@" | LC_ALL=C tr -d '\r'
 }
 
 _json_get_raw() {
-  local json="$1" path="$2" py
+  local json="$1" path="$2"
   if have_jq; then
     printf '%s' "$json" | jq -r --arg p "$path" 'getpath($p | split(".")) // empty | tostring' 2>/dev/null
     return 0
   fi
-  if py="$(hook_python)"; then
-    # Đọc và in bằng bytes UTF-8: trên Windows stdin mặc định là cp1252, chữ "Đ" làm decode hỏng.
-    printf '%s' "$json" | "$py" -c '
+  # Chạy thẳng script với từng ứng viên của hook_python, không dò `import json` trước: dò rồi đọc là hai lần khởi động
+  # Python cho mỗi khoá (guard đọc ba khoá: 6 lần mỗi lệnh, ~0,15 giây trên Linux, chậm hơn nhiều trên Windows). Script bắt
+  # mọi lỗi của nó rồi thoát 0 (in rỗng, như trước), nên mã khác 0 nghĩa là Python này không chạy được (bản giả Microsoft
+  # Store, không có trong PATH, không import được json): sang ứng viên kế, bản giả cũng chỉ bị gọi một lần mỗi khoá.
+  case "${KIT_JSON_TOOL:-auto}" in
+    auto | python)
+      local out c
+      for c in python3 python py; do
+        # Đọc và in bằng bytes UTF-8: trên Windows stdin mặc định là cp1252, chữ "Đ" làm decode hỏng.
+        if out="$(printf '%s' "$json" 2>/dev/null | "$c" -I -c '
 import json, sys
 try:
     d = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    for k in sys.argv[1].split("."):
+        d = d.get(k) if isinstance(d, dict) else None
+    if d is not None:
+        s = str(d).lower() if isinstance(d, bool) else str(d)
+        sys.stdout.buffer.write(s.encode("utf-8") + b"\n")
 except Exception:
-    sys.exit(0)
-for k in sys.argv[1].split("."):
-    d = d.get(k) if isinstance(d, dict) else None
-if d is not None:
-    s = str(d).lower() if isinstance(d, bool) else str(d)
-    sys.stdout.buffer.write(s.encode("utf-8") + b"\n")
-' "$path" 2>/dev/null
-    return 0
-  fi
+    pass
+' "$path" 2>/dev/null)"; then
+          [ -z "$out" ] || printf '%s\n' "$out"
+          return 0
+        fi
+      done
+      ;;
+  esac
   # Không có jq/Python (KIT_JSON_TOOL=sed): một lần awk, thời gian tuyến tính theo độ dài JSON. Không dùng
   # ${x//a/b} trên chuỗi lớn: bash 3.2 (macOS) mất 13 giây với lệnh 15 KB, quá timeout của hook.
   # Lấy lần xuất hiện cuối của khoá: chuỗi (giải escape \" \\ \/ \n \t, bỏ \r), hoặc giá trị không phải chuỗi.
@@ -100,16 +113,18 @@ text_grep() {
 
 # find_up <thư mục bắt đầu> <đường dẫn tương đối>: tìm ngược lên tới gốc dự án.
 find_up() {
-  local d="$1" stop="${CLAUDE_PROJECT_DIR:-/}"
+  local d="$1" stop="${CLAUDE_PROJECT_DIR:-/}" up
   while [ -n "$d" ]; do
     if [ -e "$d/$2" ]; then
       printf '%s\n' "$d/$2"
       return 0
     fi
-    if [ "$d" = "/" ] || [ "$d" = "$stop" ]; then
+    # dirname dừng ở "/", ở "." (đường tương đối) hay ở gốc ổ đĩa (C:/): hết đường lên.
+    up="$(dirname "$d")"
+    if [ "$d" = "$stop" ] || [ "$up" = "$d" ]; then
       return 1
     fi
-    d="$(dirname "$d")"
+    d="$up"
   done
   return 1
 }

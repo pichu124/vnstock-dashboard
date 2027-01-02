@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Dò sự cố của đội agent từ file phiên Claude Code. Chỉ đọc. Xem scripts/audit-agent.py.
 #   scripts/audit-agent.sh [--since 7] [--all] [--out bao-cao.md] [--json] [--no-replay]
+# Chạy lại guard của kit này, không chạy guard riêng của dự án (mã của repo lạ), trừ khi có --allow-project-guard.
 # Soát dự án ở thư mục hiện tại; --all soát mọi dự án trên máy (kit cài dạng plugin).
 set -uo pipefail
 here="$(dirname "$0")"
@@ -18,5 +19,5 @@ if command -v cygpath >/dev/null 2>&1; then
   AUDIT_BASH="$(cygpath -w "$BASH")"
   script="$(cygpath -w "$script")"
 fi
-export AUDIT_BASH PYTHONIOENCODING=utf-8 PYTHONDONTWRITEBYTECODE=1
-exec "$py" "$script" "$@"
+export AUDIT_BASH
+exec "$py" -I -B "$script" "$@"
